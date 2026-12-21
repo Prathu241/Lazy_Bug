@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TraceSure</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand" onclick="location.hash='#home'"><span class="logo">TS</span><b>TRACESURE</b><small data-i18n="tagline">AI proposes · rules verify · a human decides</small></div>
+  <nav>
+    <select id="caseSelect" title="Case"></select>
+    <button class="ghost" onclick="location.hash='#verify'" data-i18n="verifyReport">Verify a report</button>
+    <button class="ghost" id="langBtn" onclick="toggleLang()">हिं</button>
+  </nav>
+</header>
+<main id="app"></main>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

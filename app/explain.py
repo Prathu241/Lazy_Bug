@@ -1,0 +1,164 @@
+"""Plain-language explanations (English + Hindi) and optional grounded LLM rewording."""
+from __future__ import annotations
+
+from . import ai
+
+ALGO = {"md5": "MD5", "sha1": "SHA-1", "sha256": "SHA-256", None: "not stated"}
+
+
+def A(a):
+    return ALGO.get(a, a or "not stated")
+
+
+def short(h):
+    return (h[:12] + "…") if h and len(h) > 14 else (h or "—")
+
+
+# Each template returns: title, explanation, fix (English) and the same in Hindi.
+TEMPLATES = {
+    "H1": lambda v: dict(
+        title=f"Certificate hash matches no file (Exhibit {v['exhibit']})",
+        explanation=f"The §63 certificate for {v['file']} gives the hash {short(v['hash'])} ({A(v['algo'])}). It does not match any file in the package under any algorithm.",
+        fix="Recompute the hash of the exhibit file and correct Part B of the certificate.",
+        title_hi=f"प्रमाण पत्र का हैश किसी फ़ाइल से मेल नहीं खाता (प्रदर्श {v['exhibit']})",
+        explanation_hi=f"{v['file']} के §63 प्रमाण पत्र में दिया गया हैश {short(v['hash'])} पैकेज की किसी भी फ़ाइल से मेल नहीं खाता।",
+        fix_hi="प्रदर्श फ़ाइल का हैश दोबारा निकालें और प्रमाण पत्र के भाग ब को सुधारें।"),
+    "H2": lambda v: dict(
+        title=f"Certificate for Exhibit {v['exhibit']} carries the hash of a different file",
+        explanation=f"The certificate names {v['file']}, but its {A(v['algo'])} value {short(v['hash'])} is the hash of {v['other']}. The certificate therefore does not certify the file it names.",
+        fix=f"Replace the hash in Part B with the {A(v['algo'])} of {v['file']} ({short(v['expected'])}) and have the expert re-sign.",
+        title_hi=f"प्रदर्श {v['exhibit']} के प्रमाण पत्र में किसी दूसरी फ़ाइल का हैश है",
+        explanation_hi=f"प्रमाण पत्र में फ़ाइल {v['file']} लिखी है, लेकिन उसका हैश {short(v['hash'])} वास्तव में {v['other']} का है। इसलिए यह प्रमाण पत्र अपनी बताई गई फ़ाइल को प्रमाणित नहीं करता।",
+        fix_hi=f"भाग ब में {v['file']} का सही {A(v['algo'])} हैश ({short(v['expected'])}) लिखें और विशेषज्ञ से दोबारा हस्ताक्षर कराएँ।"),
+    "H3": lambda v: dict(
+        title=f"Hash algorithm label is wrong (Exhibit {v['exhibit']})",
+        explanation=(f"Part B says the hash is {A(v['algo'])}, but the value {short(v['hash'])} ({len(v['hash'] or '')} characters) is the {A(v['actual'])} of {v['file']}."
+                     if v.get("actual") else f"Part B gives a hash value but does not state which algorithm was used."),
+        fix=(f"Correct the algorithm to {A(v['actual'])}, or better, add the SHA-256 value {short(v.get('sha256'))} as well." if v.get("actual")
+             else "State the algorithm (prefer SHA-256) next to the hash value."),
+        title_hi=f"हैश एल्गोरिथम का नाम गलत है (प्रदर्श {v['exhibit']})",
+        explanation_hi=(f"भाग ब में एल्गोरिथम {A(v['algo'])} लिखा है, पर दिया गया मान {v['file']} का {A(v['actual'])} हैश है।"
+                        if v.get("actual") else "भाग ब में हैश मान तो है, पर एल्गोरिथम का नाम नहीं लिखा है।"),
+        fix_hi=(f"एल्गोरिथम को {A(v['actual'])} करें, या SHA-256 मान {short(v.get('sha256'))} भी जोड़ें।" if v.get("actual")
+                else "हैश के साथ एल्गोरिथम (बेहतर है SHA-256) लिखें।")),
+    "H4": lambda v: dict(
+        title=f"Hash report value does not match {v['file']}",
+        explanation=f"The hash report lists {A(v['algo'])} {short(v['hash'])} for {v['file']}, but the file's computed value is {short(v['expected'])}.",
+        fix="Find out whether the file or the report is wrong; recompute and re-issue the hash report.",
+        title_hi=f"हैश रिपोर्ट का मान {v['file']} से मेल नहीं खाता",
+        explanation_hi=f"हैश रिपोर्ट में {v['file']} के लिए {short(v['hash'])} लिखा है, पर फ़ाइल का गणना किया गया हैश {short(v['expected'])} है।",
+        fix_hi="जाँचें कि फ़ाइल गलत है या रिपोर्ट; हैश दोबारा निकालकर रिपोर्ट फिर से जारी करें।"),
+    "I1": lambda v: dict(
+        title=f"Inventory lists a file that is not in the package: {v['file']}",
+        explanation=f"The seizure inventory (row {v['row']}) lists {v['file']}, but no such file was supplied. The inventory lists {v['listed']} files; the package holds {v['present']} evidence files.",
+        fix="Add the missing file to the package, or record in writing why it was not produced.",
+        title_hi=f"सूची में दर्ज फ़ाइल पैकेज में नहीं है: {v['file']}",
+        explanation_hi=f"ज़ब्ती सूची (पंक्ति {v['row']}) में {v['file']} दर्ज है, पर यह फ़ाइल पैकेज में नहीं है। सूची में {v['listed']} फ़ाइलें हैं, पैकेज में {v['present']}।",
+        fix_hi="गायब फ़ाइल पैकेज में जोड़ें, या लिखित में कारण दर्ज करें कि वह क्यों नहीं दी गई।"),
+    "I2": lambda v: dict(
+        title=f"File is not in the inventory: {v['file']}",
+        explanation=f"{v['file']} is in the package but no inventory row describes it.",
+        fix="Add an inventory entry for this file with its source device and capture time.",
+        title_hi=f"फ़ाइल सूची में दर्ज नहीं है: {v['file']}",
+        explanation_hi=f"{v['file']} पैकेज में है, पर ज़ब्ती सूची में इसका कोई विवरण नहीं है।",
+        fix_hi="इस फ़ाइल के स्रोत उपकरण और समय के साथ सूची में प्रविष्टि जोड़ें।"),
+    "T1": lambda v: dict(
+        title=f"Converted file has no transformation record: {v['file']}",
+        explanation=(f"{v['file']} is a derived copy, but no conversion record explains how it was made, so its different hash is undocumented. "
+                     + (f"AI content fingerprinting suggests it was made from {v['suggested']} ({round(v['score']*100)}% similar). This is a suggestion only."
+                        if v.get("suggested") else "No original with matching content was found.")),
+        fix=(f"Add a transformation record ({v.get('suggested')} → {v['file']}: tool, settings, operator, time) and confirm the suggested link."
+             if v.get("suggested") else "Identify the original and document the conversion."),
+        title_hi=f"परिवर्तित फ़ाइल का रूपांतरण रिकॉर्ड नहीं है: {v['file']}",
+        explanation_hi=(f"{v['file']} एक व्युत्पन्न प्रति है, पर इसे कैसे बनाया गया इसका कोई रिकॉर्ड नहीं है, इसलिए इसका अलग हैश अप्रलेखित है। "
+                        + (f"AI सामग्री मिलान के अनुसार यह {v['suggested']} से बनी लगती है ({round(v['score']*100)}% समान)। यह केवल सुझाव है।"
+                           if v.get("suggested") else "मेल खाने वाली मूल फ़ाइल नहीं मिली।")),
+        fix_hi=(f"रूपांतरण रिकॉर्ड जोड़ें ({v.get('suggested')} → {v['file']}: टूल, सेटिंग, ऑपरेटर, समय) और सुझाए गए लिंक की पुष्टि करें।"
+                if v.get("suggested") else "मूल फ़ाइल पहचानें और रूपांतरण का रिकॉर्ड बनाएँ।")),
+    "T2": lambda v: dict(
+        title=f"Documented conversion but content differs: {v['file']}",
+        explanation=f"The transformation log says {v['file']} was made from {v['source']}, but their content is only {round(v['score']*100)}% similar.",
+        fix="Check that the right source file was recorded in the transformation log.",
+        title_hi=f"रूपांतरण दर्ज है पर सामग्री अलग है: {v['file']}",
+        explanation_hi=f"लॉग के अनुसार {v['file']} को {v['source']} से बनाया गया, पर दोनों की सामग्री केवल {round(v['score']*100)}% समान है।",
+        fix_hi="जाँचें कि रूपांतरण लॉग में सही स्रोत फ़ाइल दर्ज है।"),
+    "T3": lambda v: dict(
+        title=f"Transformation record hash does not match: {v['file']}",
+        explanation=f"The transformation log gives {short(v['hash'])} for {v['file']}, but the file's SHA-256 is {short(v['expected'])}.",
+        fix="Correct the transformation log or establish which copy is authoritative.",
+        title_hi=f"रूपांतरण रिकॉर्ड का हैश मेल नहीं खाता: {v['file']}",
+        explanation_hi=f"रूपांतरण लॉग में {v['file']} का हैश {short(v['hash'])} है, पर फ़ाइल का SHA-256 {short(v['expected'])} है।",
+        fix_hi="रूपांतरण लॉग सुधारें या तय करें कि कौन सी प्रति प्रामाणिक है।"),
+    "C0": lambda v: dict(
+        title=f"Certificate names a file that is not in the package: {v['file']}",
+        explanation=f"The §63 certificate for Exhibit {v['exhibit']} refers to {v['file']}, which was not supplied.",
+        fix="Supply the file or correct the file name in the certificate.",
+        title_hi=f"प्रमाण पत्र में दर्ज फ़ाइल पैकेज में नहीं है: {v['file']}",
+        explanation_hi=f"प्रदर्श {v['exhibit']} का प्रमाण पत्र {v['file']} का उल्लेख करता है, जो पैकेज में नहीं है।",
+        fix_hi="फ़ाइल उपलब्ध कराएँ या प्रमाण पत्र में फ़ाइल का नाम सुधारें।"),
+    "C1": lambda v: dict(
+        title=f"Part A is incomplete (Exhibit {v['exhibit']})",
+        explanation=f"Part A of the certificate is missing: {', '.join(v['missing'])}.",
+        fix="Fill in the missing Part A fields before submission.",
+        title_hi=f"भाग अ अधूरा है (प्रदर्श {v['exhibit']})",
+        explanation_hi=f"प्रमाण पत्र के भाग अ में ये जानकारी नहीं है: {', '.join(v['missing_hi'])}।",
+        fix_hi="जमा करने से पहले भाग अ की खाली जानकारी भरें।"),
+    "C2": lambda v: dict(
+        title=f"Part B is incomplete (Exhibit {v['exhibit']})",
+        explanation=f"Part B of the certificate is missing: {', '.join(v['missing'])}." + (f" The inventory gives the device serial as {v['serial_hint']}." if v.get("serial_hint") else ""),
+        fix="Ask the expert to complete Part B" + (f" (device serial {v['serial_hint']})" if v.get("serial_hint") else "") + " and re-sign.",
+        title_hi=f"भाग ब अधूरा है (प्रदर्श {v['exhibit']})",
+        explanation_hi=f"प्रमाण पत्र के भाग ब में ये जानकारी नहीं है: {', '.join(v['missing_hi'])}।" + (f" सूची में उपकरण क्रमांक {v['serial_hint']} दिया है।" if v.get("serial_hint") else ""),
+        fix_hi="विशेषज्ञ से भाग ब पूरा करवाकर दोबारा हस्ताक्षर कराएँ।"),
+    "C3": lambda v: dict(
+        title=f"Device serial does not match (Exhibit {v['exhibit']})",
+        explanation=f"The certificate gives device serial {v['cert']}, but the inventory/metadata gives {v['other']}.",
+        fix="Confirm the source device and correct whichever record is wrong.",
+        title_hi=f"उपकरण क्रमांक मेल नहीं खाता (प्रदर्श {v['exhibit']})",
+        explanation_hi=f"प्रमाण पत्र में क्रमांक {v['cert']} है, पर सूची/मेटाडेटा में {v['other']}।",
+        fix_hi="स्रोत उपकरण की पुष्टि करें और गलत रिकॉर्ड सुधारें।"),
+    "D1": lambda v: dict(
+        title=f"Certificate is dated before the extraction (Exhibit {v['exhibit']})",
+        explanation=f"The certificate is dated {v['cert_date']}, but it states the data was extracted on {v['extraction_date']}. A certificate cannot predate the extraction it certifies.",
+        fix="Check the dates with the signatory and issue a corrected, correctly dated certificate.",
+        title_hi=f"प्रमाण पत्र की तिथि निष्कर्षण से पहले की है (प्रदर्श {v['exhibit']})",
+        explanation_hi=f"प्रमाण पत्र की तिथि {v['cert_date']} है, जबकि निष्कर्षण {v['extraction_date']} को हुआ। प्रमाण पत्र निष्कर्षण से पहले का नहीं हो सकता।",
+        fix_hi="हस्ताक्षरकर्ता से तिथियों की पुष्टि करें और सही तिथि वाला प्रमाण पत्र जारी करें।"),
+    "Z1": lambda v: dict(
+        title=f"DVR clock is off by {v['drift_text']} ({v['file']})",
+        explanation=f"AI read the on-screen clock as {v['clock']}, but the recording started at {v['ref']} according to {v['ref_source']}. The DVR clock is {v['drift_text']} {'behind' if v['drift_s'] < 0 else 'ahead'}."
+                    + (f" The derived copy {v['derived']} carries the same offset." if v.get("derived") else ""),
+        fix=f"Record the clock offset ({v['drift_text']}) in the case diary and the certificate, and correct all event times taken from this camera.",
+        title_hi=f"DVR घड़ी {v['drift_text']} गलत है ({v['file']})",
+        explanation_hi=f"AI ने स्क्रीन पर समय {v['clock']} पढ़ा, जबकि {v['ref_source_hi']} के अनुसार रिकॉर्डिंग {v['ref']} पर शुरू हुई। DVR घड़ी {v['drift_text']} {'पीछे' if v['drift_s'] < 0 else 'आगे'} है।",
+        fix_hi=f"घड़ी का अंतर ({v['drift_text']}) केस डायरी और प्रमाण पत्र में दर्ज करें, और इस कैमरे से लिए गए सभी समय सुधारें।"),
+    "Z2": lambda v: dict(
+        title=f"UTC time entered as IST ({v['file']})",
+        explanation=f"Inventory row {v['row']} gives {v['inv']} in an IST column, but the file metadata shows {v['meta_utc']} UTC = {v['meta_ist']} IST. The value looks like UTC typed as IST (5 h 30 min off).",
+        fix=f"Correct the inventory time to {v['meta_ist']} IST, or label it as UTC.",
+        title_hi=f"UTC समय को IST के रूप में दर्ज किया गया ({v['file']})",
+        explanation_hi=f"सूची की पंक्ति {v['row']} में IST कॉलम में {v['inv']} लिखा है, पर मेटाडेटा के अनुसार समय {v['meta_ist']} IST है। यह UTC समय लगता है (5 घंटे 30 मिनट का अंतर)।",
+        fix_hi=f"सूची में समय {v['meta_ist']} IST करें, या उसे UTC लिखें।"),
+    "Z3": lambda v: dict(
+        title=f"Timezone not stated ({v['file']})",
+        explanation=f"The capture time {v['inv']} has no timezone. TraceSure keeps it as written and does not assume IST or UTC.",
+        fix="State the timezone for every recorded time.",
+        title_hi=f"समय क्षेत्र नहीं लिखा ({v['file']})",
+        explanation_hi=f"समय {v['inv']} के साथ समय क्षेत्र नहीं लिखा है। TraceSure इसे IST या UTC नहीं मानता।",
+        fix_hi="हर दर्ज समय के साथ समय क्षेत्र लिखें।"),
+}
+
+
+def render(rule: str, values: dict) -> dict:
+    return TEMPLATES[rule](values)
+
+
+def ai_explain(finding: dict, lang: str = "en") -> str | None:
+    """Grounded rewording by a local LLM: it sees only the finding and its cited values."""
+    d = finding["data"]
+    facts = "\n".join(f"- {r.get('label')}: {r.get('field', '')} = {r.get('value', '')}" for r in d.get("refs", []))
+    prompt = (f"Finding: {d['title']}\nDetails: {d['explanation']}\nSource records:\n{facts}\n\n"
+              f"Explain this to a police Investigating Officer in {'simple Hindi' if lang == 'hi' else 'simple English'} "
+              "in at most 4 short sentences, then give the exact corrective step. Use only the facts above. "
+              "Do not say the evidence is tampered, authentic or admissible.")
+    return ai.llm(prompt, system="You are a careful digital-evidence documentation assistant. Never invent facts.")
