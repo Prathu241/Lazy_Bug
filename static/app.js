@@ -70,8 +70,14 @@ async function refreshCases(select) {
   return cases;
 }
 
+let NAV_DEPTH = 0;
+function goBack() {
+  if (NAV_DEPTH > 0) { NAV_DEPTH -= 2; history.back(); } else location.hash = "#home";
+}
 async function route() {
   const h = location.hash || "#home";
+  const atHome = h.startsWith("#home");
+  for (const id of ["#backBtn", "#homeBtn"]) { const b = $(id); if (b) b.hidden = atHome; }
   if (!ME) {
     try { ME = await api("/api/me"); } catch (e) { return; }
     showUser();
@@ -96,7 +102,7 @@ async function route() {
   } else if (h.startsWith("#verify")) renderVerify();
   else renderHome();
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { NAV_DEPTH++; route(); });
 
 /* ------------------------------------------------------------------- home */
 async function renderHome() {

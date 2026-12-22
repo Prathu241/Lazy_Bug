@@ -10,6 +10,8 @@
 <header class="top">
   <div class="brand" onclick="location.hash='#home'"><span class="logo">TS</span><b>TRACESURE</b><small data-i18n="tagline">AI proposes · rules verify · a human decides</small></div>
   <nav>
+    <button class="ghost" id="backBtn" onclick="goBack()" title="Back to the previous page">← Back</button>
+    <button class="ghost" id="homeBtn" onclick="location.hash='#home'" title="Start page: load a demo or upload an evidence folder">⌂ Home</button>
     <select id="caseSelect" title="Case"></select>
     <button class="ghost" onclick="location.hash='#verify'" data-i18n="verifyReport">Verify a report</button>
     <span id="userBox"></span>
