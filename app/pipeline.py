@@ -92,7 +92,7 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
         m = f["media"]
         start = media.creation_ist(m)
         if m.get("video_codec"):
-            v = vision.analyse_video(f["work_path"], f["id"], cdir / "pages", start)
+            v = vision.analyse_video(f["work_path"], f["id"], cdir / "pages", start, fp=f["media"].get("fingerprint"))
             res.append(("vision", f["id"], f["sha256"], (["yolov8n.onnx"] if vision.yolo_available() else []) + ["rapidocr"],
                         {"sample_fps": vision.SAMPLE_FPS, "motion": "MOG2(history=20,var=25)", "yolo_conf": 0.35,
                          "time_reference": "container creation_time (IST)" if start else "none"}, v))

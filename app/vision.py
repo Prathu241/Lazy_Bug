@@ -115,7 +115,7 @@ def _clock_at(path: str, t: float):
     return datetime.fromisoformat(c["value"]) if c else None
 
 
-def analyse_video(path: str, file_id: str, keyframe_dir: Path, start_ist: datetime | None) -> dict:
+def analyse_video(path: str, file_id: str, keyframe_dir: Path, start_ist: datetime | None, fp: list | None = None) -> dict:
     frames, meta = _frames(path, SAMPLE_FPS)
     dur = meta.get("duration") or len(frames) / SAMPLE_FPS
     if not len(frames):
@@ -205,7 +205,7 @@ def analyse_video(path: str, file_id: str, keyframe_dir: Path, start_ist: dateti
         if worst > 2.0:
             indicators.append({"type": "clock_jump", "severity": "Major",
                                "text": f"On-screen clock does not advance with playback (off by {worst:.0f} s): possible cut or splice."})
-    fp = media.fingerprint(path)
+    fp = fp or media.fingerprint(path)  # reuse the fingerprint computed at analysis time
     cuts = []
     for i in range(1, len(fp)):
         a = np.unpackbits(np.frombuffer(bytes.fromhex(fp[i - 1]), np.uint8))

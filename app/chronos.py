@@ -38,12 +38,19 @@ def device_clock(f: dict) -> dict | None:
     path, m = f["work_path"], f["media"]
     v0 = _clock_value(path, 0.05)
     if v0:
+        # find when the seconds digit changes (~0.1 s precision) by halving the 1 s window: ~4 OCR reads, not 12
         tick = None
-        for k in range(1, 13):  # find when the seconds digit changes: gives ~0.1 s precision
-            v = _clock_value(path, 0.05 + k * 0.1)
-            if v and v > v0:
-                tick = 0.05 + k * 0.1 - 0.05
-                break
+        lo, hi = 0.05, 1.05
+        v_hi = _clock_value(path, hi)
+        if v_hi and v_hi > v0:
+            while hi - lo > 0.1:
+                mid = (lo + hi) / 2
+                v = _clock_value(path, mid)
+                if v and v > v0:
+                    hi = mid
+                else:
+                    lo = mid
+            tick = hi - 0.05
         base = v0 + timedelta(seconds=1) - timedelta(seconds=tick) if tick else v0
         return {"source": "burned-in clock (OCR)", "base": base, "sigma": 0.15 if tick else 0.8,
                 "network_synced": False}
@@ -245,15 +252,25 @@ def fmt_offset(s: float) -> str:
 def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
     vids = [f for f in files if f["media"].get("video_codec") or f["media"].get("audio")]
     clocks, flashes, tracks, audios = {}, {}, {}, {}
-    for f in vids:
+    def per_file(f):  # independent per device: ffmpeg decodes and OCR run in parallel
         c = device_clock(f)
-        if c:
-            clocks[f["id"]] = c
+        fl = tr = au = None
         if f["media"].get("video_codec"):
-            flashes[f["id"]] = flash_times(f["work_path"])
-            tracks[f["id"]] = person_tracks(f["work_path"], flashes[f["id"]])
+            fl = flash_times(f["work_path"])
+            tr = person_tracks(f["work_path"], fl)
         if f["media"].get("audio"):
-            audios[f["id"]] = _audio(f["work_path"])
+            au = _audio(f["work_path"])
+        return f["id"], c, fl, tr, au
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(vids)))) as ex:
+        for fid, c, fl, tr, au in ex.map(per_file, vids):
+            if c:
+                clocks[fid] = c
+            if fl is not None:
+                flashes[fid], tracks[fid] = fl, tr
+            if au is not None:
+                audios[fid] = au
     names = {f["id"]: f["name"] for f in vids}
     dur = {f["id"]: f["media"].get("duration") or 0 for f in vids}
     devs = [d for d in clocks]

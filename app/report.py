@@ -190,6 +190,42 @@ def verify_report(data: bytes) -> dict:
             "message": "This file does not match any report issued by TraceSure. It may have been altered."}
 
 
+def _tidy(v) -> str:
+    """Put back spaces that OCR drops in names and designations ('DVR,8channel' -> 'DVR, 8 channel',
+    'ScientificOfficer' -> 'Scientific Officer'). Never used on hashes or serial numbers."""
+    import re
+    s = str(v or "").strip()
+    s = re.sub(r"([,;)])(?=[^\s,;)])", r"\1 ", s)
+    s = re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z])", " ", s)
+    s = re.sub(r"(?<=\w)\(", " (", s)
+    s = re.sub(r"(?<=\d)(?=[a-z]{3,})", " ", s)
+    return re.sub(r"\s{2,}", " ", s)
+
+
+def _media_line(f: dict, m: dict) -> str:
+    """Short, readable media description; skips values that are missing (e.g. audio-only files)."""
+    import os
+    parts = [os.path.splitext(f["name"])[1].lstrip(".").upper() or (m.get("container") or "").split(",")[0].upper()]
+    if m.get("video_codec"):
+        parts.append(m["video_codec"].upper())
+        if m.get("width") and m.get("height"):
+            parts.append(f"{m['width']}x{m['height']}")
+    if m.get("audio"):
+        parts.append(f"audio {m['audio']}" if isinstance(m["audio"], str) else "audio")
+    if m.get("duration"):
+        parts.append(f"{round(m['duration'], 1)} s")
+    return " · ".join(p for p in parts if p)
+
+
+def _device(inv, pinv, cd) -> str:
+    """The recording device: for a converted copy that is the ORIGINAL's device (from the inventory),
+    otherwise this file's inventory entry (typed, so cleaner than OCR), else what the certificate says."""
+    own = (inv or {}).get("data", {}).get("device") or ""
+    if "derived" in own.lower() or "copy" in own.lower():
+        own = ""
+    return (pinv or {}).get("data", {}).get("device") or own or cd.get("device") or ""
+
+
 def build_draft(case_id: str, file_id: str) -> bytes:
     """Pre-filled §63 certificate draft for the competent person to check and sign."""
     f = db.one("files", "id=? and case_id=?", (file_id, case_id))
@@ -219,9 +255,9 @@ def build_draft(case_id: str, file_id: str) -> bytes:
           Spacer(1, 8), Paragraph("PART A", H2)]
     blank = "____________________"
     rowsA = [["Exhibit", cd.get("exhibit") or m.get("exhibit") or blank], ["File name", f["name"]],
-             ["Device make / model", cd.get("device") or (inv or {}).get("data", {}).get("device") or blank],
+             ["Device make / model", _tidy(_device(inv, pinv, cd)) or blank],
              ["Device serial", serial or blank], ["Date of extraction", cd.get("extraction_date") or blank],
-             ["Name of person", cd.get("party") or blank], ["Signature / date", blank]]
+             ["Name of person", _tidy(cd.get("party")) or blank], ["Signature / date", blank]]
     el.append(_table([[a, Paragraph(esc(b), B)] for a, b in rowsA], [55 * mm, 119 * mm], header=False))
     el.append(Paragraph("PART B", H2))
     rowsB = [["Hash algorithm", "SHA-256 (MD5 and SHA-1 also given)"],
@@ -229,9 +265,9 @@ def build_draft(case_id: str, file_id: str) -> bytes:
              ["SHA-1", Paragraph(f"<font face='{MONO}' size=8>{f['sha1']}</font>", B)],
              ["MD5", Paragraph(f"<font face='{MONO}' size=8>{f['md5']}</font>", B)],
              ["File size", f"{f['size']:,} bytes"],
-             ["Media", f"{m.get('container')} · {m.get('video_codec')} · {m.get('width')}x{m.get('height')} · {round(m.get('duration') or 0, 1)} s"],
-             ["Device serial", serial or blank], ["Name of expert", cd.get("expert") or blank],
-             ["Designation", cd.get("designation") or blank], ["Signature / date", blank]]
+             ["Media", _media_line(f, m)],
+             ["Device serial", serial or blank], ["Name of expert", _tidy(cd.get("expert")) or blank],
+             ["Designation", _tidy(cd.get("designation")) or blank], ["Signature / date", blank]]
     el.append(_table([[a, b if not isinstance(b, str) else Paragraph(esc(b), B)] for a, b in rowsB], [55 * mm, 119 * mm], header=False))
     el.append(Spacer(1, 10))
     el.append(Paragraph("Values above come from TraceSure's computed hashes and the case records. The signatory must "
@@ -359,6 +395,31 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
                 rows.append([Paragraph(esc(o["detail"]["params"].get("statement") or ""), SM), o["data"]["verdict"],
                              o["data"].get("uncorrected") or "—", Paragraph(esc(ev), SM)])
             el.append(_table(rows, [70 * mm, 26 * mm, 30 * mm, 54 * mm]))
+    for o in [o for o in outs if o["kind"] == "carving"]:
+        C = o["data"]
+        el.append(Paragraph("13. Deleted data recovered from unallocated space", H2))
+        el.append(Paragraph(
+            "When a file is deleted its name is removed but its data blocks usually remain until "
+            "something overwrites them. Each block of the image was classified by FragNet, a local "
+            "block classifier, and blocks of the same kind were reassembled. A file is reported as "
+            "recovered only where a decoder for that format opens the result; the image itself was "
+            "opened read-only and is unchanged. Recovered data carries no original file name, folder "
+            "or timestamp, and is derived material, not a seized original.", SM))
+        el.append(Paragraph(f"Image <b>{esc(C['image'])}</b> · {C['blocks']} blocks of "
+                            f"{C['block_bytes']} bytes · SHA-256 {C['image_sha256'][:32]}…", SM))
+        rows = [["Recovered file", "Type", "Status", "Size", "Layout on disk", "SHA-256"]]
+        for r in C["carved"]:
+            rows.append([Paragraph(esc(r["file"]), SM), r["kind"],
+                         "recovered" if r["recovered"] else "partial",
+                         f"{r['bytes']:,} B",
+                         Paragraph(("fragmented: blocks " + ", ".join(r["fragment_ranges"]))
+                                   if r["fragmented"] else "single run of blocks", SM),
+                         Paragraph(r["sha256"][:24] + "…", SM)])
+        el.append(_table(rows, [38 * mm, 14 * mm, 20 * mm, 18 * mm, 52 * mm, 38 * mm]))
+        for r in C["carved"]:
+            el.append(Paragraph(f"{esc(r['file'])}: {esc(r['decoder_note'])} "
+                                f"({esc(r['strategy'])})", SM))
+
     ms = modelguard.status(_ai.OLLAMA)
     vi = vault.info()
     el.append(Paragraph("Security and integrity at the time of this report", H2))
