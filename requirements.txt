@@ -11,3 +11,6 @@ qrcode
 rapidocr-onnxruntime
 requests
 cryptography
+opencv-python
+faster-whisper
+huggingface_hub

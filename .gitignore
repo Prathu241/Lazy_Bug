@@ -4,3 +4,12 @@ __pycache__/
 .venv/
 demo/case_shop_theft/
 .claude/
+data_before_encryption_*/
+models/
+demo/case_market_chase/
+yex/
+yex.log
+*.log
+*.enc
+*.dpapi
+initial_accounts.txt

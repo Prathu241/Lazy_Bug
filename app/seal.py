@@ -28,7 +28,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer
 
-from . import audit, db, report
+from . import audit, db, report, vault
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY_DIR = db.DATA / "keys"
@@ -41,12 +41,18 @@ with db.conn() as _c:
 
 def _key() -> Ed25519PrivateKey:
     KEY_DIR.mkdir(parents=True, exist_ok=True)
-    p = KEY_DIR / "seal_ed25519.pem"
+    p = KEY_DIR / "seal_ed25519.pem.enc"  # signing key is encrypted at rest under the master key
     if p.exists():
-        return serialization.load_pem_private_key(p.read_bytes(), password=None)
-    k = Ed25519PrivateKey.generate()
-    p.write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                  serialization.NoEncryption()))
+        return serialization.load_pem_private_key(vault.decrypt_bytes(p), password=None)
+    old = KEY_DIR / "seal_ed25519.pem"
+    if old.exists():  # migrate a plaintext key from an earlier version
+        k = serialization.load_pem_private_key(old.read_bytes(), password=None)
+    else:
+        k = Ed25519PrivateKey.generate()
+    vault.encrypt_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()), p)
+    if old.exists():
+        old.unlink()
     return k
 
 
@@ -156,12 +162,13 @@ def build_seal(case_id: str, base_url: str) -> dict:
                 "public_key": pub["public_key"], "key_fingerprint": pub["fingerprint"]}
     rep = report.build_report(case_id, base_url)
 
-    out = db.DATA / "cases" / case_id / f"{m['seal_id']}.zip"
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    out = db.DATA / "cases" / case_id / f"{m['seal_id']}.zip.enc"
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("seal.json", json.dumps(seal_doc, ensure_ascii=False, indent=2))
         z.write(ROOT / "static" / "seal_verify.html", "verify.html")
         z.writestr("seal_certificate.pdf", _seal_pdf(m, manifest_sha, pub))
-        z.write(rep["path"], "verification_report.pdf")
+        z.writestr("verification_report.pdf", vault.decrypt_bytes(rep["path"]))
         z.writestr("public_key.pem", pub["pem"])
         z.writestr("README.txt", (
             f"TraceSure Court-Ready Seal {m['seal_id']}\n\n"
@@ -169,6 +176,7 @@ def build_seal(case_id: str, base_url: str) -> dict:
             "2. Load seal.json. The signature is checked against the embedded public key.\n"
             "3. Drop the evidence files. Each SHA-256 is recomputed locally and matched to the manifest.\n"
             f"4. Confirm the key fingerprint {pub['fingerprint']} with the issuing lab.\n\n" + m["disclaimer"] + "\n"))
+    vault.encrypt_bytes(zbuf.getvalue(), out)
     db.insert("seals", {"id": m["seal_id"], "case_id": case_id, "created": m["sealed_at"], "status": m["status"],
                         "manifest_sha256": manifest_sha, "path": str(out)})
     audit.log(case_id, "seal.created", {"seal_id": m["seal_id"], "status": m["status"],

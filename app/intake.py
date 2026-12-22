@@ -5,11 +5,13 @@ import hashlib
 import os
 import stat
 import uuid
+
+from . import vault
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MEDIA_EXT = {".dav", ".mp4", ".mkv", ".avi", ".mov", ".3gp", ".h264", ".ts", ".wav", ".mp3", ".m4a", ".amr"}
-DOC_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".csv", ".xlsx", ".xls"}
+DOC_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".csv", ".xlsx", ".xls", ".docx", ".txt"}
 CHUNK = 4 * 1024 * 1024
 
 
@@ -23,11 +25,12 @@ def classify(path: Path) -> str | None:
 
 
 def copy_and_hash(src: Path, dst: Path) -> dict:
-    """Read the source once: write the protected copy and compute MD5, SHA-1, SHA-256 together."""
+    """Read the source once: write the encrypted protected copy and compute MD5, SHA-1, SHA-256 together.
+    Hashes are of the original plaintext bytes, so they match what any other tool computes."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     h = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
     size = 0
-    with open(src, "rb") as fi, open(dst, "wb") as fo:
+    with open(src, "rb") as fi, vault.Writer(dst) as fo:
         while chunk := fi.read(CHUNK):
             size += len(chunk)
             for x in h.values():
@@ -46,10 +49,26 @@ def intake(src_root: Path, store: Path) -> list[dict]:
 
     def work(it):
         fid = uuid.uuid4().hex[:12]
-        dst = store / "originals" / fid / it["src"].name
+        dst = store / "originals" / fid / (it["src"].name + ".enc")
         hs = copy_and_hash(it["src"], dst)
         return {"id": fid, "evd_uuid": f"EVD-{uuid.uuid4()}", "name": it["src"].name, "rel_path": it["rel"],
-                "stored_path": str(dst), "kind": it["kind"], **hs}
+                "stored_path": str(dst), "work_path": str(it["src"]), "kind": it["kind"], **hs}
 
     with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 2))) as ex:
         return list(ex.map(work, items))
+
+
+def reverify(stored_path: str) -> dict:
+    """Decrypt the protected copy and recompute its hashes (GCM also detects any change to the stored bytes)."""
+    h = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
+    size = 0
+    try:
+        for chunk in vault.iter_plain(stored_path):
+            size += len(chunk)
+            for x in h.values():
+                x.update(chunk)
+    except vault.TamperError as e:
+        return {"readable": False, "error": str(e)}
+    except FileNotFoundError:
+        return {"readable": False, "error": "protected copy is missing"}
+    return {"readable": True, "size": size, **{k: v.hexdigest() for k, v in h.items()}}

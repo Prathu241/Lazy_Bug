@@ -53,6 +53,64 @@ def image_spans(path: str, page_dir: Path, doc_id: str) -> tuple[list[dict], lis
     return spans, [{"page": 1, "image": img_path.name, "width": im.width, "height": im.height}], "ocr"
 
 
+LINE_H = 20  # synthetic layout for text documents: one line = 20 units high, labels left, values right
+
+
+def _text_lines_docx(path: str) -> list[list[str]]:
+    """Read a .docx without extra libraries: paragraphs become one-cell lines, table rows become cell lists."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    body = root.find(f"{W}body")
+    text = lambda el: "".join(t.text or "" for t in el.iter(f"{W}t")).strip()
+    lines: list[list[str]] = []
+    for el in list(body) if body is not None else []:
+        if el.tag == f"{W}p":
+            s = text(el)
+            if s:
+                lines.append([s])
+        elif el.tag == f"{W}tbl":
+            for tr in el.iter(f"{W}tr"):
+                cells = [text(tc) for tc in tr.findall(f"{W}tc")]
+                if any(cells):
+                    lines.append(cells)
+    return lines
+
+
+def _text_lines_txt(path: str) -> list[list[str]]:
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "utf-16", "cp1252"):
+        try:
+            txt = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    lines = []
+    for ln in txt.splitlines():
+        ln = ln.strip().strip("|").strip()
+        if not ln:
+            continue
+        cells = [c.strip() for c in re.split(r"\t|\s*\|\s*|\s{3,}", ln) if c.strip()]
+        lines.append(cells or [ln])
+    return lines
+
+
+def text_spans(path: str) -> tuple[list[dict], dict, str]:
+    """Turn DOCX/TXT lines into positioned spans so the same certificate parser works on them."""
+    ext = Path(path).suffix.lower()
+    lines = _text_lines_docx(path) if ext == ".docx" else _text_lines_txt(path)
+    spans = []
+    for i, cells in enumerate(lines):
+        y = i * LINE_H
+        for j, c in enumerate(cells):
+            x0 = 0 if j == 0 else 500 + 200 * (j - 1)
+            spans.append({"text": c, "bbox": [x0, y, x0 + 180, y + LINE_H - 10], "conf": 1.0, "page": 1, "line": i})
+    table = {"headers": ["Text"], "rows": [["  |  ".join(c)] for c in lines]}
+    return spans, table, ("docx-text" if ext == ".docx" else "plain-text")
+
+
 # -------------------------------------------------------------- certificate parse
 
 CERT_FIELDS_A = [("filename", "file_name"), ("devicemake", "device"), ("deviceserial", "serial_a"),
@@ -224,6 +282,15 @@ def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
         tz = "IST" if capture and "ist" in norm(capture) else ("UTC" if capture and "utc" in norm(capture) else None)
         for r in records:
             r["data"]["capture_tz_label"] = tz
+    elif ("cell" in n or "tower" in n) and ("imei" in n or "calling" in n or "msisdn" in n):
+        kind = "cdr"
+        m = {"a_party": _col(cols, "calling") or _col(cols, "a party") or _col(cols, "msisdn"),
+             "b_party": _col(cols, "called") or _col(cols, "b party"), "start": _col(cols, "start") or _col(cols, "time"),
+             "duration": _col(cols, "duration"), "type": _col(cols, "type"), "imei": _col(cols, "imei"),
+             "cell_id": _col(cols, "cell"), "tower": _col(cols, "tower", "address") or _col(cols, "address"),
+             "lat": _col(cols, "lat"), "lon": _col(cols, "lon")}
+        for i in range(len(df)):
+            rec("cdr_row", i, m)
     else:
         kind = "table"
     return kind, records, table
@@ -236,6 +303,18 @@ def extract_document(path: str, doc_id: str, page_dir: Path) -> dict:
     if ext in (".csv", ".xlsx", ".xls"):
         kind, records, table = parse_table(path, doc_id)
         return {"doc_type": kind, "method": "table", "pages": [], "table": table, "records": records, "spans": []}
+
+    if ext in (".docx", ".txt"):
+        spans, table, method = text_spans(path)
+        out = {"doc_type": "document", "method": method, "pages": [], "table": table, "records": [], "spans": spans}
+        if is_certificate(spans):
+            data, src = parse_certificate(spans, doc_id, 1000)
+            for f, s in src.items():  # point each value at its line in the text preview
+                s.update({"row": int(s["bbox"][1] // LINE_H) + 2, "col": "Text", "page": None, "bbox": None,
+                          "method": method})
+            out["doc_type"] = "s63_certificate"
+            out["records"] = [{"kind": "certificate", "data": data, "sources": src}]
+        return out
 
     if ext == ".pdf":
         spans, pages, method = pdf_spans(path, page_dir, doc_id)

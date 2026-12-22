@@ -3,17 +3,23 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "—").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const api = async (url, opt = {}) => {
   const r = await fetch(url, opt);
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (r.status === 401 && !url.startsWith("/api/login")) { ME = null; renderLogin(); throw new Error("Please sign in"); }
+  if (!r.ok) {
+    let msg = await r.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch (e) {}
+    throw new Error(r.status === 403 ? `Not allowed: ${msg}` : msg);
+  }
   return r.headers.get("content-type")?.includes("json") ? r.json() : r;
 };
 const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
+let ME = null;
 let LANG = "en";
 try { LANG = localStorage.getItem("ts_lang") || "en"; } catch (e) {}
 const I18N = {
   en: {
     tagline: "AI proposes · rules verify · a human decides", verifyReport: "Verify a report", findings: "Findings", ledger: "Evidence ledger",
-    lineage: "Lineage", documents: "Documents", audit: "Audit log", files: "Evidence files", docs: "Documents", critical: "Critical",
+    lineage: "Lineage", timeline: "Custody timeline", documents: "Documents", audit: "Audit log", ai: "AI analysis", chronos: "⏱ Chronos · test a statement", files: "Evidence files", docs: "Documents", critical: "Critical",
     major: "Major", minor: "Minor", completeness: "Completeness", time: "Processing time", report: "Verification report", seal: "Create Court-Ready Seal",
     explain: "Explanation", fix: "What to do", sources: "Sources compared", accept: "Accept", fixed: "Mark fixed", dismiss: "Dismiss",
     reopen: "Reopen", aiExplain: "Explain with local AI", confirm: "Confirm link", reject: "Reject link", draft: "§63 draft",
@@ -21,7 +27,7 @@ const I18N = {
   },
   hi: {
     tagline: "AI सुझाव देता है · नियम जाँचते हैं · निर्णय मनुष्य लेता है", verifyReport: "रिपोर्ट सत्यापित करें", findings: "निष्कर्ष",
-    ledger: "साक्ष्य सूची", lineage: "वंशावली", documents: "दस्तावेज़", audit: "ऑडिट लॉग", files: "साक्ष्य फ़ाइलें", docs: "दस्तावेज़",
+    ledger: "साक्ष्य सूची", ai: "AI विश्लेषण", chronos: "⏱ क्रोनोस · बयान जाँचें", lineage: "वंशावली", timeline: "हिरासत समयरेखा", documents: "दस्तावेज़", audit: "ऑडिट लॉग", files: "साक्ष्य फ़ाइलें", docs: "दस्तावेज़",
     critical: "गंभीर", major: "मुख्य", minor: "मामूली", completeness: "पूर्णता", time: "प्रसंस्करण समय", report: "सत्यापन रिपोर्ट", seal: "कोर्ट-रेडी सील बनाएँ",
     explain: "व्याख्या", fix: "क्या करें", sources: "तुलना किए गए स्रोत", accept: "स्वीकार", fixed: "सुधारा गया", dismiss: "अस्वीकार",
     reopen: "फिर खोलें", aiExplain: "स्थानीय AI से समझाएँ", confirm: "लिंक की पुष्टि", reject: "लिंक अस्वीकार", draft: "§63 मसौदा",
@@ -66,12 +72,18 @@ async function refreshCases(select) {
 
 async function route() {
   const h = location.hash || "#home";
+  if (!ME) {
+    try { ME = await api("/api/me"); } catch (e) { return; }
+    showUser();
+    refreshCases().catch(() => {});
+  }
+  if (h.startsWith("#security")) return renderSecurity();
   if (h.startsWith("#case/")) {
     const [path, qs] = h.split("?");
     const cid = path.split("/")[1];
     const q = new URLSearchParams(qs || "");
     if (S.cid !== cid || !S.data) {
-      S = { cid, data: null, tab: "findings", sel: null, ai: {} };
+      S = { cid, data: null, tab: "findings", sel: null, ai: {}, aiOut: null };
       $("#app").innerHTML = `<div class="panel">Loading…</div>`;
       S.data = await api(`/api/cases/${cid}`);
     }
@@ -96,6 +108,7 @@ async function renderHome() {
     <p>Checks a digital evidence package before it goes to court: every file, hash, inventory entry and BSA §63 certificate must describe the same evidence. Conflicts are shown side by side with their source, explained in English or Hindi, with a concrete fix.</p>
     <div class="row">
       <button class="gold" id="demoBtn">▶ Run the demo case (8 planted errors)</button>
+      <button class="gold" id="demo2Btn">⏱ Run the Chronos demo (4 devices, wrong clocks)</button>
     </div>
   </section>
   <div class="grid3">
@@ -130,6 +143,15 @@ async function renderHome() {
       location.hash = `#case/${r.id}`;
     } catch (err) { toast(err.message); e.target.disabled = false; }
   };
+  $("#demo2Btn").onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.innerHTML = `<span class="spinner"></span> Reconciling clocks…`;
+    try {
+      const r = await post("/api/cases/demo-chronos");
+      await refreshCases(r.id);
+      location.hash = `#case/${r.id}?tab=chronos`;
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  };
   $("#upBtn").onclick = async (e) => {
     const files = $("#folder").files;
     if (!files.length) return toast("Choose a folder first");
@@ -153,7 +175,7 @@ function renderCase() {
   $("#app").innerHTML = `
   <div class="casehead">
     <div><h2>${esc(c.name)}</h2><div class="sub">Case ${c.id} · ruleset ${esc(info.ruleset)} · audit chain ${D.audit.valid ? `<span class="chip ok">intact · ${D.audit.count} events</span>` : `<span class="chip bad">BROKEN</span>`} · ${open} open</div></div>
-    <div class="actions" style="margin:0"><button class="light" id="repBtn">${t("report")}</button><button class="gold" id="sealBtn">🔏 ${t("seal")}</button></div>
+    <div class="actions" style="margin:0"><button class="light" id="rvBtn">🛡 Re-check integrity</button><button class="light" id="repBtn">${t("report")}</button><button class="gold" id="sealBtn">🔏 ${t("seal")}</button></div>
   </div>
   <div class="stats">
     <div class="stat"><div class="v">${info.files}</div><div class="l">${t("files")}</div></div>
@@ -164,11 +186,12 @@ function renderCase() {
     <div class="stat"><div class="v">${info.completeness}%</div><div class="l">${t("completeness")}</div></div>
     <div class="stat"><div class="v">${info.timing.total}s</div><div class="l">${t("time")}</div></div>
   </div>
-  <div class="tabs">${["findings", "ledger", "lineage", "documents", "audit"].map((k) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${t(k)}</button>`).join("")}</div>
+  <div class="tabs">${["findings", "ai", "ledger", "lineage", "timeline", "documents", "audit"].map((k) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${t(k)}</button>`).join("")}</div>
   <div id="tabbody"></div>
   <p class="note">${t("disclaimer")}</p>`;
   document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; renderCase(); }));
   $("#repBtn").onclick = genReport;
+  $("#rvBtn").onclick = reverify;
   $("#sealBtn").onclick = genSeal;
   if (D.seals?.length) {
     const s = D.seals[0];
@@ -178,7 +201,7 @@ function renderCase() {
       <div class="actions"><button class="small" onclick="location.href='/api/seals/${s.id}.zip'">Download seal bundle (.zip)</button>
       <button class="small light" onclick="window.open('/seal_verify.html?seal=${s.id}','_blank')">Open verifier</button></div></div>`);
   }
-  ({ findings: tabFindings, ledger: tabLedger, lineage: tabLineage, documents: tabDocs, audit: tabAudit })[S.tab]();
+  ({ chronos: tabChronos, findings: tabFindings, ai: tabAI, ledger: tabLedger, lineage: tabLineage, timeline: tabTimeline, documents: tabDocs, audit: tabAudit })[S.tab]();
 }
 
 async function reload() {
@@ -195,6 +218,26 @@ async function genReport(e) {
     toast(`Report ${r.id} issued · SHA-256 ${r.sha256.slice(0, 16)}…`);
     await reload();
   } catch (err) { toast(err.message); e.target.disabled = false; }
+}
+
+async function reverify(e) {
+  e.target.disabled = true;
+  e.target.innerHTML = `<span class="spinner"></span> Re-hashing…`;
+  try {
+    const r = await post(`/api/cases/${S.cid}/reverify`);
+    const rows = r.files.map((f) => `<tr><td>${esc(f.name)}</td><td class="mono">${esc(f.intake_sha256.slice(0, 20))}…</td>
+      <td class="mono">${f.now_sha256 ? esc(f.now_sha256.slice(0, 20)) + "…" : "—"}</td>
+      <td><span class="chip ${f.result === "unchanged" ? "ok" : "bad"}">${f.result}</span> ${esc(f.detail || "")}</td></tr>`).join("");
+    $(".casehead").insertAdjacentHTML("afterend", `<div class="panel" id="rvPanel">
+      <b>Integrity re-check</b> · ${r.checked} protected copies decrypted and re-hashed ·
+      ${r.changed ? `<span class="chip bad">${r.changed} CHANGED</span>` : `<span class="chip ok">all unchanged since intake</span>`}
+      · audit chain ${r.audit.valid ? `<span class="chip ok">intact</span>` : `<span class="chip bad">BROKEN at event ${r.audit.broken_at}</span>`}
+      <table class="t"><tr><th>File</th><th>SHA-256 at intake</th><th>SHA-256 now</th><th>Result</th></tr>${rows}</table></div>`);
+    document.querySelectorAll("#rvPanel").forEach((p, i) => i && p.remove());
+    toast(r.changed ? `${r.changed} file(s) changed since intake` : "All files unchanged since intake");
+  } catch (err) { toast(err.message); }
+  e.target.disabled = false;
+  e.target.textContent = "🛡 Re-check integrity";
 }
 
 async function genSeal(e) {
@@ -393,6 +436,32 @@ function tabDocs() {
   }).join("");
 }
 
+/* ---------------------------------------------------------------- timeline */
+async function tabTimeline() {
+  $("#tabbody").innerHTML = `<div class="panel">Loading…</div>`;
+  const T = await api(`/api/cases/${S.cid}/timeline`);
+  const bad = T.exhibits.reduce((n, x) => n + x.violations.length, 0);
+  const ICON = { captured: "🎥", extracted: "📤", hashed: "#️⃣", converted: "🔁", certified: "📜", received: "📥", sealed: "🔏" };
+  $("#tabbody").innerHTML = `<div class="panel" style="padding:12px 16px">
+      <b>Chain of custody, rebuilt from every record.</b> Each exhibit must go
+      🎥 recorded → 📤 extracted → #️⃣ hashed / 🔁 converted → 📜 certified → 📥 received → 🔏 sealed.
+      ${bad ? `<span class="chip bad">${bad} impossible ordering${bad > 1 ? "s" : ""}</span>` : `<span class="chip ok">order consistent</span>`}
+      <div class="note" style="margin-top:6px">Dates written without a time are compared by day only. Recording times come from timezone-aware metadata (IST); TraceSure intake and seal times are UTC.</div></div>
+    ${T.exhibits.map((x) => {
+      const badStages = new Set(x.violations.flatMap((v) => [v.later]));
+      return `<div class="panel tl">
+        <h3 style="margin:0 0 8px">${esc(x.name)} <span class="muted" style="font-weight:400;font-size:13px">${x.exhibit ? "Exhibit " + esc(x.exhibit) + " · " : ""}${esc(x.role)}</span>
+          ${x.violations.length ? `<span class="chip bad">${x.violations.length} problem${x.violations.length > 1 ? "s" : ""}</span>` : `<span class="chip ok">in order</span>`}</h3>
+        <div class="tlrow">${x.events.map((e, i) => `${i ? `<div class="tlarrow ${badStages.has(e.stage) ? "bad" : ""}">→</div>` : ""}
+          <div class="tlstep ${badStages.has(e.stage) ? "bad" : ""} ${e.at ? "" : "missing"}">
+            <div class="tlic">${ICON[e.stage] || "•"}</div><b>${esc(e.label)}</b>
+            <div class="mono">${esc(e.at || "no record")}</div><div class="muted tlsrc">${esc(e.source)}</div>
+            ${e.note ? `<div class="chip sug" style="margin-top:3px">${esc(e.note)}</div>` : ""}</div>`).join("")}</div>
+        ${x.violations.map((v) => `<div class="res bad" style="margin-top:8px;padding:8px 12px;border-radius:6px;background:#f8e1dc;color:#7a2618">✘ ${esc(v.text)}<br><span style="font-size:12px">${esc(v.source_later)}${v.source_earlier ? " vs " + esc(v.source_earlier) : ""}</span></div>`).join("")}
+      </div>`;
+    }).join("")}`;
+}
+
 /* ------------------------------------------------------------------- audit */
 async function tabAudit() {
   const a = await api(`/api/cases/${S.cid}/audit`);
@@ -426,4 +495,239 @@ function renderVerify() {
 
 /* -------------------------------------------------------------------- boot */
 applyI18n();
-refreshCases().then(route);
+route();
+
+/* ------------------------------------------------------- login & security */
+function showUser() {
+  const box = $("#userBox");
+  if (!ME) { box.innerHTML = ""; return; }
+  box.innerHTML = `<button class="ghost" onclick="location.hash='#security'">🛡 Security</button>
+    <span class="chip ok" title="${esc(ME.role_name)}">${esc(ME.username)} · ${esc(ME.role_name)}</span>
+    <button class="ghost" onclick="doLogout()">Sign out</button>`;
+}
+
+function renderLogin(msg) {
+  showUser();
+  $("#caseSelect").innerHTML = "";
+  $("#app").innerHTML = `<section class="panel login">
+    <h2>Sign in</h2>
+    <p class="sub">TraceSure runs on this machine only. Every sign-in and action is recorded in the audit log.</p>
+    <form id="loginForm">
+      <label>Username<input id="lu" autocomplete="username" required></label>
+      <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
+      <button class="gold" type="submit">Sign in</button>
+      <p class="err" id="lerr">${esc(msg || "")}</p>
+    </form>
+    <p class="note">First run: the starting accounts are in <span class="mono">data/keys/initial_accounts.txt</span>. Change the passwords after signing in.</p>
+    <p class="note"><a href="#verify">Verify a report</a> and the <a href="/seal_verify.html">seal verifier</a> work without an account.</p>
+  </section>`;
+  if (location.hash.startsWith("#verify")) return renderVerify();
+  $("#loginForm").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await post("/api/login", { username: $("#lu").value, password: $("#lp").value });
+      ME = r.user;
+      showUser();
+      await refreshCases();
+      route();
+    } catch (err) { $("#lerr").textContent = err.message; }
+  };
+}
+
+async function doLogout() {
+  await post("/api/logout").catch(() => {});
+  ME = null;
+  S = { cid: null, data: null, tab: "findings", sel: null, ai: {} };
+  location.hash = "#home";
+  renderLogin();
+}
+
+async function renderSecurity() {
+  $("#app").innerHTML = `<div class="panel">Loading…</div>`;
+  const x = await api("/api/security");
+  const e = x.encryption, m = x.models;
+  const layer = (n, title, ok, body) => `<div class="panel"><b>Layer ${n} · ${title}</b>
+    <span class="chip ${ok ? "ok" : "bad"}">${ok ? "active" : "attention"}</span><div style="margin-top:8px">${body}</div></div>`;
+  const models = m.models.map((r) => `<tr><td>${esc(r.type)}</td><td>${esc(r.name)}</td>
+    <td class="mono">${r.pinned ? esc(r.pinned.replace("sha256:", "").slice(0, 16)) + "…" : "not pinned"}</td>
+    <td><span class="chip ${r.ok ? "ok" : (r.note ? "sug" : "bad")}">${r.ok ? "verified" : (r.note || "REFUSED")}</span></td></tr>`).join("");
+  let users = "";
+  if (ME.role === "admin") {
+    const u = await api("/api/users");
+    users = `<div class="panel"><b>Users (administrator only)</b>
+      <table class="t"><tr><th>User</th><th>Name</th><th>Role</th><th>Status</th><th></th></tr>
+      ${u.users.map((x) => `<tr><td>${esc(x.username)}</td><td>${esc(x.name)}</td><td>${esc(u.roles[x.role])}</td>
+        <td>${x.active ? `<span class="chip ok">active</span>` : `<span class="chip bad">disabled</span>`}</td>
+        <td>${x.username === ME.username ? "" : `<button class="small light" onclick="setActive('${x.username}', ${!x.active})">${x.active ? "Disable" : "Enable"}</button>`}</td></tr>`).join("")}</table>
+      <form id="newUser" class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+        <input id="nu" placeholder="username" required><input id="nn" placeholder="full name" required>
+        <select id="nr">${Object.entries(u.roles).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select>
+        <input id="np" type="password" placeholder="password (10+ chars)" required><button class="small gold">Add user</button></form>
+      <div class="actions"><button class="small light" onclick="repin()">Re-pin AI models after an approved update</button></div></div>`;
+  }
+  $("#app").innerHTML = `<h2>Security layers</h2>
+  ${layer(1, "Network: nothing leaves this machine", m.ai_host.local,
+    `The server listens on 127.0.0.1 only. The AI server address is checked before every call and must be loopback:
+     <span class="mono">${esc(m.ai_host.url)}</span> → ${m.ai_host.local ? "local" : esc(m.ai_host.error)}.
+     No cloud APIs, no telemetry. Recommended deployment adds an outbound firewall block.`)}
+  ${layer(2, "Access control", true,
+    `Signed in as <b>${esc(ME.username)}</b> (${esc(ME.role_name)}). Roles: ${Object.values(x.access.roles).map(esc).join(", ")}.
+     scrypt password hashes, HttpOnly session cookie, ${x.access.session_hours} h sessions, lockout after ${esc(x.access.lockout)}.
+     Every request is checked against the role's permissions (deny by default).`)}
+  ${layer(3, "Encryption at rest", true,
+    `${esc(e.algorithm)} with a separate key per file; the master key is protected by <b>${esc(e.key_protection)}</b> (key id <span class="mono">${esc(e.key_id)}</span>).
+     Covers: ${e.covers.map(esc).join(", ")}. Hashes are taken of the original bytes, so they match any other tool.`)}
+  ${layer(4, "AI model integrity", m.models.every((r) => r.ok || r.note),
+    `Every model's hash is pinned in <span class="mono">${esc(m.lock_file)}</span> (${esc(m.pinned_at || "never")}). A changed or unknown model is refused and the run stops.
+     <table class="t"><tr><th>Type</th><th>Model</th><th>Pinned hash</th><th>Now</th></tr>${models}</table>`)}
+  ${layer(5, "Evidence integrity", true, `MD5, SHA-1 and SHA-256 at intake; <b>Re-check integrity</b> on any case decrypts every protected copy and recomputes them. AES-GCM also refuses any altered stored byte.`)}
+  ${layer(6, "Tamper-evident audit log", x.system_audit.valid,
+    `Hash-chained log of every action. System log: ${x.system_audit.valid ? `intact, ${x.system_audit.count} events` : `BROKEN at event ${x.system_audit.broken_at}`}.`)}
+  ${layer(7, "Verifiable outputs", true, `Reports carry a QR code and are registered by SHA-256; seals are signed with Ed25519 (signing key encrypted at rest) and verify offline.`)}
+  <div class="panel"><b>Change my password</b><form id="pwForm" class="row" style="gap:6px;margin-top:8px">
+    <input id="po" type="password" placeholder="current password" required><input id="pn" type="password" placeholder="new password (10+ chars)" required>
+    <button class="small gold">Change</button></form></div>
+  ${users}`;
+  $("#pwForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await post("/api/me/password", { old: $("#po").value, new: $("#pn").value }); toast("Password changed. Please sign in again."); doLogout(); }
+    catch (err) { toast(err.message); }
+  };
+  if ($("#newUser")) $("#newUser").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await post("/api/users", { username: $("#nu").value, name: $("#nn").value, role: $("#nr").value, password: $("#np").value });
+      toast("User added"); renderSecurity();
+    } catch (err) { toast(err.message); }
+  };
+}
+
+async function setActive(u, active) {
+  try { await post(`/api/users/${encodeURIComponent(u)}/active?active=${active}`); renderSecurity(); } catch (e) { toast(e.message); }
+}
+async function repin() {
+  try { await post("/api/admin/models/pin"); toast("Models re-pinned"); renderSecurity(); } catch (e) { toast(e.message); }
+}
+
+/* ------------------------------------------------------------ AI analysis */
+async function tabAI() {
+  const body = $("#tabbody");
+  if (!S.aiOut) { body.innerHTML = `<div class="panel">Loading AI results…</div>`; S.aiOut = await api(`/api/cases/${S.cid}/ai`); }
+  const outs = S.aiOut, name = (id) => (fileById(id) || {}).name || id;
+  const prov = (o) => `<div class="sub mono" style="font-size:11px">${o.id} · input ${esc((o.input_sha256 || "").slice(0, 12))}… ·
+    ${o.detail.models.map((m) => `${esc(m.name)} ${esc((m.sha256 || "").replace("sha256:", "").slice(0, 10))}…`).join(", ") || "deterministic"} ·
+    output ${o.output_sha256.slice(0, 12)}… ${o.output_hash_ok ? `<span class="chip ok">hash verified</span>` : `<span class="chip bad">hash mismatch</span>`}</div>`;
+  let html = `<div class="panel" style="background:#f4f7fb"><b>How the AI runs:</b> every model is a file on this machine, hash-pinned and checked before use.
+    Vision: OpenCV MOG2 motion + YOLOv8n (ONNX). Text: RapidOCR (ONNX). Speech: faster-whisper. Explanations: local LLM via Ollama.
+    Each output below is stored as a <b>derived item</b> with the input hash, model hash and output hash. These are indicators for human review, not evidence.</div>`;
+  for (const o of outs.filter((o) => o.kind === "vision")) {
+    const v = o.data, cc = v.clock_check;
+    html += `<div class="panel"><b>🎥 ${esc(name(o.file_id))}</b> <span class="sub">· ${v.frames_analysed} frames at ${v.sample_fps} fps · ${esc(v.detector)}</span>
+      <table class="t" style="margin-top:6px"><tr><th>#</th><th>Video time</th><th>Wall clock (IST)</th><th>What (AI)</th><th>Direction</th><th>Keyframe</th></tr>
+      ${v.events.map((e) => `<tr><td>${e.n}</td><td>${e.start}–${e.end} s</td><td>${esc(e.wall_start || "—")}–${esc(e.wall_end || "—")}</td>
+        <td>${esc(e.what)}</td><td>${esc(e.direction || "—")}</td>
+        <td><img src="/api/cases/${S.cid}/pages/${e.keyframe}" style="width:180px;border-radius:4px"></td></tr>`).join("") || `<tr><td colspan=6>No activity detected</td></tr>`}</table>
+      <div style="margin-top:6px">On-screen clock: ${cc ? cc.points.map((p) => `${p.t}s→${esc(p.clock)}`).join(" · ") + (cc.consistent ? ` <span class="chip ok">advances with playback</span>` : ` <span class="chip bad">jump: possible edit</span>`) : "not found"}
+      · Sharpness median ${v.sharpness.median} ${v.sharpness.blurred_frames.length ? `<span class="chip sug">${v.sharpness.blurred_frames.length} blurred frames</span>` : `<span class="chip ok">no blurred frames</span>`}
+      ${v.indicators.map((i) => `<div><span class="chip ${i.severity === "Major" ? "bad" : "sug"}">${esc(i.type)}</span> ${esc(i.text)}</div>`).join("")}
+      ${v.overlay_text.length ? `<div>On-screen text: ${v.overlay_text.map((x) => `<span class="mono">${esc(x.text)}</span>`).join(", ")}</div>` : ""}</div>
+      <div class="actions"><button class="small light" onclick="enhanceFrame('${o.file_id}', ${v.sharpness.blurriest_t}, this)">Enhance least-sharp frame (${v.sharpness.blurriest_t} s) – derived view</button></div>
+      <div id="enh_${o.file_id}"></div>${prov(o)}</div>`;
+  }
+  for (const o of outs.filter((o) => o.kind === "transcript")) {
+    const t = o.data;
+    html += `<div class="panel"><b>🗣 Transcript · ${esc(name(o.file_id))}</b> <span class="sub">· language ${esc(t.language)} (${Math.round(t.language_prob * 100)}%) · ${esc(t.model)}</span>
+      <table class="t" style="margin-top:6px"><tr><th>Video time</th><th>Wall clock</th><th>Text</th><th>Confidence</th></tr>
+      ${t.segments.map((g) => `<tr><td>${g.start}–${g.end} s</td><td>${esc(g.wall || "—")}</td><td>${esc(g.text)}</td>
+        <td><span class="chip ${g.low_confidence ? "sug" : "ok"}">${Math.round(g.conf * 100)}%${g.low_confidence ? " · check" : ""}</span></td></tr>`).join("")}</table>${prov(o)}</div>`;
+  }
+  const cd = outs.find((o) => o.kind === "cdr_analysis");
+  if (cd) {
+    const c = cd.data;
+    html += `<div class="panel"><b>📡 Tower dump / CDR analysis</b> <span class="sub">· ${c.rows} records · ${c.in_window} in window ${esc(c.window[0])} – ${esc(c.window[1])} · ${c.unique_numbers} numbers</span>
+      ${c.device_links.map((d) => `<div class="panel" style="background:#eef7f5;margin:8px 0"><b>Device match:</b> IMEI ${esc(d.imei)} (number ${esc(d.number)}) at ${esc(d.time)} on ${esc(d.tower)}
+        = seized device of <b>${esc(d.file)}</b>. ${d.video_window ? (d.consistent_with_video ? `<span class="chip ok">consistent with video ${esc(d.video_window)}</span>` : `<span class="chip bad">${d.minutes_from_video} min from video</span>`) : ""} <span class="sub">(CDR row ${d.row})</span></div>`).join("")}
+      <div class="grid3"><div><b>Strongest contact pairs</b><table class="t">${c.top_pairs.map((p) => `<tr><td>${esc(p.a)}</td><td>↔ ${esc(p.b)}</td><td>${p.calls}</td></tr>`).join("")}</table></div>
+      <div><b>Most active numbers</b><table class="t">${c.top_numbers.slice(0, 8).map((n) => `<tr><td>${esc(n.number)}</td><td>${n.calls}</td><td>${esc(n.first)}–${esc(n.last)}</td></tr>`).join("")}</table></div></div>${prov(cd)}</div>`;
+  }
+  const en = outs.filter((o) => o.kind === "enhancement");
+  if (en.length) html += `<div class="panel"><b>Derived enhancements</b>${en.map((o) => `<div>${esc(name(o.file_id))} @ ${o.detail.params.t}s</div>${prov(o)}`).join("")}</div>`;
+  body.innerHTML = html;
+}
+
+async function enhanceFrame(fid, t, btn) {
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> Enhancing…`;
+  try {
+    const r = await post(`/api/cases/${S.cid}/files/${fid}/enhance?t=${t}`);
+    $(`#enh_${fid}`).innerHTML = `<div class="grid3" style="margin-top:8px">
+      <div><b>Original frame (evidence)</b><img src="data:image/png;base64,${r.original}" style="width:100%"></div>
+      <div><b>Enhanced (DERIVED, not evidence)</b><img src="data:image/png;base64,${r.enhanced}" style="width:100%"></div></div>
+      <div class="sub">${esc(r.params.method)} · sharpness ${r.params.sharpness_before} → ${r.params.sharpness_after} · recorded as ${r.id}.
+      Enhancement cannot recover detail that was never recorded.</div>`;
+    S.aiOut = null;
+  } catch (e) { toast(e.message); }
+  btn.disabled = false;
+  btn.textContent = "Enhance again";
+}
+
+/* ---------------------------------------------------------------- Chronos */
+async function tabChronos() {
+  const body = $("#tabbody");
+  if (!S.aiOut) { body.innerHTML = `<div class="panel">Loading…</div>`; S.aiOut = await api(`/api/cases/${S.cid}/ai`); }
+  const row = S.aiOut.find((o) => o.kind === "chronos");
+  if (!row) { body.innerHTML = `<div class="panel">Chronos needs at least two recordings in a case.</div>`; return; }
+  const C = row.data;
+  const hhmm = (s) => (s || "").slice(11, 21);
+  const devs = C.devices.map((d) => `<tr><td><b>${esc(d.name)}</b><div class="sub">${esc(d.clock_source)}</div></td>
+    <td class="mono">${esc(hhmm(d.shows_at_start))}</td><td class="mono"><b>${esc(hhmm(d.true_at_start) || "—")}</b></td>
+    <td><b>${esc(d.offset_text)}</b> <span class="sub">± ${d.sigma_s} s</span></td><td>${d.anchors}</td>
+    <td><span class="chip ${d.status.startsWith("cannot") ? "bad" : d.status === "corrected" ? "sug" : "ok"}">${esc(d.status)}</span></td></tr>`).join("");
+  const anchors = C.anchors.map((a) => `<li><span class="chip ${a.fits === false ? "bad" : "ok"}">${esc(a.type)}</span> ${esc(a.detail)}
+    ${a.fits === false ? `<b>does not fit (${a.residual_sigma}σ)</b>` : ""}</li>`).join("");
+  const checks = C.checks.map((c) => `<li><span class="chip ${c.ok ? "ok" : "bad"}">${c.ok ? "consistent" : "conflict"}</span> ${esc(c.text)}</li>`).join("");
+  const icon = { person: "🧍", call: "📞", speech: "🗣", anchor: "⚡" };
+  const tl = C.timeline.map((x) => `<tr class="${x.kind === "call" && !x.subject?.startsWith("90000444") ? "muted" : ""}">
+    <td class="mono"><b>${esc(x.time.slice(11, 21))}</b>${x.raw && x.raw.slice(11, 19) !== x.time.slice(11, 19) ? `<div class="sub">device showed ${esc(x.raw.slice(11, 19))}</div>` : ""}</td>
+    <td>${icon[x.kind] || "•"} ${esc(x.text)}</td><td class="sub">${esc(x.source)}${x.t != null ? ` @ ${x.t}s` : ""}${x.row ? ` · row ${x.row}` : ""}</td>
+    <td class="sub">${esc(x.confidence || "")}</td></tr>`).join("");
+  body.innerHTML = `
+  <div class="panel" style="background:#f4f7fb"><b>Test a statement against all the evidence.</b>
+    Type what the accused, a witness or the chargesheet says. TraceSure proposes how to read it, you correct it, and fixed rules give the verdict on the clock-corrected timeline, citing every frame and record.
+    <textarea id="stmt" rows="2" style="width:100%;margin-top:8px;box-sizing:border-box">The accused says he left the market at 8:50 pm and never entered the shop after that. He was wearing a red shirt.</textarea>
+    <div class="actions"><button class="gold small" id="parseBtn">Read statement</button></div>
+    <div id="claimForm"></div><div id="claimRes"></div></div>
+  <div class="panel"><b>⏱ Device clocks reconciled</b> <span class="sub">· ${esc(C.method)}</span>
+    <table class="t" style="margin-top:6px"><tr><th>Device</th><th>Its clock showed</th><th>True time (IST)</th><th>Error</th><th>Anchors</th><th>Status</th></tr>${devs}</table>
+    <div class="grid3" style="margin-top:8px"><div><b>Anchors (shared moments)</b><ul>${anchors}</ul></div><div><b>Independent checks</b><ul>${checks}</ul></div></div></div>
+  <div class="panel"><b>One corrected case timeline</b><div class="scroll" style="max-height:420px"><table class="t"><tr><th>True time</th><th>Event</th><th>Source</th><th>Basis</th></tr>${tl}</table></div></div>
+  <div class="sub mono">${row.id} · output ${row.output_sha256.slice(0, 16)}… ${row.output_hash_ok ? "· hash verified" : "· HASH MISMATCH"}</div>`;
+  $("#parseBtn").onclick = parseClaim;
+}
+
+async function parseClaim() {
+  const r = await post(`/api/cases/${S.cid}/claims/parse`, { text: $("#stmt").value });
+  const c = r.claim;
+  const opt = (v, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(v)}</option>`;
+  $("#claimForm").innerHTML = `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
+    <span>Who</span><select id="cSub">${r.subjects.map((s) => opt(s, c.subject)).join("")}</select>
+    <span>was</span><select id="cPol">${opt("absent", c.polarity)}${opt("present", c.polarity)}</select>
+    <span>at</span><select id="cPlace"><option value="">anywhere covered</option>${r.places.map((p) => `<option value="${p.id}" ${p.id === c.place ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select>
+    <span>from</span><input id="cFrom" value="${esc(c.from || "")}" size="18"><span>to</span><input id="cTo" value="${esc(c.to || "")}" size="18">
+    <button class="small gold" id="testBtn">Test against evidence</button></div>
+    <div class="sub">Proposed reading of the statement. Check and correct it before testing.</div>`;
+  $("#testBtn").onclick = testClaim;
+}
+
+async function testClaim() {
+  const claim = { subject: $("#cSub").value, polarity: $("#cPol").value, place: $("#cPlace").value || null, from: $("#cFrom").value, to: $("#cTo").value };
+  const r = await post(`/api/cases/${S.cid}/claims/test`, { text: $("#stmt").value, claim });
+  const col = { CONTRADICTED: "bad", SUPPORTED: "ok", "NOT COVERED": "sug", INCOMPLETE: "sug" }[r.verdict];
+  $("#claimRes").innerHTML = `<div class="panel" style="margin-top:8px;border-width:2px">
+    <div style="font-size:20px"><span class="chip ${col}" style="font-size:18px">${esc(r.verdict)}</span></div>
+    <p>${esc(r.reason || "")}</p>
+    ${(r.evidence || []).length ? `<table class="t"><tr><th>True time</th><th>Evidence</th><th>Source</th><th>Basis</th></tr>${r.evidence.map((e) => `<tr><td class="mono"><b>${esc(e.time)}</b>${e.raw_time && e.raw_time !== e.time ? `<div class="sub">device showed ${esc(e.raw_time)}</div>` : ""}</td><td>${esc(e.text)}</td><td>${esc(e.source)}${e.t != null ? ` @ ${e.t}s` : ""}${e.row ? ` · row ${e.row}` : ""}</td><td class="sub">${esc(e.confidence || "")}</td></tr>`).join("")}</table>` : ""}
+    ${r.clock_note ? `<div class="panel" style="background:#fbf6ec;margin-top:8px">⚠ ${esc(r.clock_note)}</div>` : ""}
+    <div class="sub">${esc(r.rule || "")} · recorded as ${esc(r.id || "")}</div></div>`;
+  S.aiOut = null;
+}

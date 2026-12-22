@@ -19,7 +19,7 @@ HLEN = {"md5": 32, "sha1": 40, "sha256": 64}
 SEV_ORDER = {"Critical": 0, "Major": 1, "Minor": 2}
 SEVERITY = {"H1": "Critical", "H2": "Critical", "H4": "Critical", "C0": "Critical", "D1": "Critical", "T3": "Critical",
             "H3": "Major", "I1": "Major", "I2": "Major", "T1": "Major", "T2": "Major", "C1": "Major", "C2": "Major",
-            "C3": "Major", "Z1": "Major", "Z2": "Minor", "Z3": "Minor"}
+            "C3": "Major", "Z1": "Major", "Z2": "Minor", "Z3": "Minor", "K1": "Major"}
 SUGGEST_AT = 0.85
 FIELD_HI = {"exhibit": "प्रदर्श", "file_name": "फ़ाइल का नाम", "device": "उपकरण", "serial_a": "उपकरण क्रमांक",
             "extraction_date": "निष्कर्षण तिथि", "party": "व्यक्ति का नाम", "algo": "हैश एल्गोरिथम",
@@ -92,12 +92,38 @@ class Engine:
         return [r for r in self.records if r["kind"] == kind]
 
     # ------------------------------------------------------------------ rules
+    def custody(self):
+        """K1: impossible order in the chain of custody (a later step dated before an earlier one)."""
+        from . import timeline
+        d1 = {fd["data"].get("file_id") for fd in self.findings if fd["rule"] == "D1"}
+        recs = {r["id"]: r for r in self.records}
+        for tl in timeline.build(self.files, self.records, self.links):
+            f = next(x for x in self.files if x["id"] == tl["file_id"])
+            seen = set()
+            for v in tl["violations"]:
+                # certificate-before-extraction is already reported by D1
+                if f["id"] in d1 and "certified" in (v["later"], v["earlier"]):
+                    continue
+                key = (v["later"], v["earlier"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                refs = []
+                for rk in ("ref_later", "ref_earlier"):
+                    r = v.get(rk)
+                    if r and r.get("record_id") in recs:
+                        refs.append(self.ref_rec(recs[r["record_id"]], r["field"]))
+                refs.append(self.ref_file(f))
+                self.find("K1", {"file": f["name"], "text": v["text"], "later": v["source_later"],
+                                 "earlier": v["source_earlier"]}, refs, exhibit=f.get("exhibit"), file_id=f["id"])
+
     def run(self):
         self.hash_report()
         self.inventory()
         self.lineage()
         self.certificates()
         self.clocks()
+        self.custody()
         self.findings.sort(key=lambda f: (SEV_ORDER[f["severity"]], f["rule"]))
         return self.links, self.findings, self.exhibits()
 

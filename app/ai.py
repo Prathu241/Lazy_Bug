@@ -21,6 +21,8 @@ def ocr_engine():
     global _ocr
     with _ocr_lock:
         if _ocr is None:
+            from . import modelguard
+            modelguard.verify_ocr()  # fail closed if an OCR model file was swapped or altered
             from rapidocr_onnxruntime import RapidOCR
             _ocr = RapidOCR()
     return _ocr
@@ -69,6 +71,12 @@ def llm(prompt: str, system: str = "", timeout: int = 300) -> str | None:
     if not model:
         LAST_ERROR["msg"] = "No local LLM available (start Ollama). Template explanation shown."
         return None
+    from . import modelguard
+    try:
+        modelguard.verify_llm(OLLAMA, model)
+    except modelguard.ModelIntegrityError as e:
+        LAST_ERROR["msg"] = f"Refused: {e}. Template explanation shown."
+        return None
     try:
         r = requests.post(f"{OLLAMA}/api/generate", timeout=timeout, json={
             "model": model, "prompt": prompt, "system": system, "stream": False, "keep_alive": "30m",
@@ -85,6 +93,11 @@ def vlm_extract(image_path: str, fields: list[str]) -> dict | None:
     """Ask a local vision-language model to read certificate fields (used only if TRACESURE_VLM is set)."""
     model = VLM_MODEL if VLM_MODEL in ollama_models() else None
     if not model:
+        return None
+    from . import modelguard
+    try:
+        modelguard.verify_llm(OLLAMA, model)
+    except modelguard.ModelIntegrityError:
         return None
     with open(image_path, "rb") as f:
         img = base64.b64encode(f.read()).decode()

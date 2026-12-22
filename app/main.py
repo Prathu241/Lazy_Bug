@@ -15,12 +15,148 @@ from pydantic import BaseModel
 
 import zipfile
 
-from . import ai, audit, db, explain, pipeline, report, seal
+import io
+
+import base64
+from datetime import datetime
+
+from . import ai, audit, auth, claims, db, explain, intake, modelguard, pipeline, provenance, report, seal, transcribe, vault, vision
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo" / "case_shop_theft"
+DEMO2 = ROOT / "demo" / "case_market_chase"
 app = FastAPI(title="TraceSure", version="0.1")
 _run_lock = threading.Lock()
+
+_first_run = auth.bootstrap()
+if _first_run:
+    print(f"[TraceSure] First run: accounts created. Passwords are in {_first_run}")
+if not modelguard.LOCK.exists():  # trust on first use; the administrator re-pins after any model change
+    modelguard.pin(ai.OLLAMA)
+    audit.log("system", "models.pinned", {"by": "first run"})
+
+# Reachable without signing in: the login itself, and what a court needs to verify our outputs.
+PUBLIC = ("/api/login", "/api/seal-key", "/api/verify-report")
+
+
+def _is_public(path: str) -> bool:
+    return (not path.startswith("/api/") or path in PUBLIC
+            or (path.startswith("/api/seals/") and path.endswith("/seal.json")))
+
+
+@app.middleware("http")
+async def security(request: Request, call_next):
+    path = request.url.path
+    if not _is_public(path):
+        user = auth.session_user(request.cookies.get(auth.COOKIE))
+        if not user:
+            return JSONResponse({"detail": "sign in required"}, status_code=401)
+        if not auth.allowed(request.method, path, user["role"]):
+            audit.log("system", "access.denied", {"user": user["username"], "method": request.method, "path": path},
+                      actor=user["username"])
+            return JSONResponse({"detail": f"your role ({user['role_name']}) cannot do this"}, status_code=403)
+        request.state.user = user
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; "
+                                               "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                                               "connect-src 'self'")
+    return resp
+
+
+def _user(request: Request) -> str:
+    return request.state.user["username"]
+
+
+class Login(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/login")
+def do_login(body: Login, request: Request):
+    try:
+        token = auth.login(body.username.strip(), body.password, request.client.host if request.client else "")
+    except PermissionError as e:
+        raise HTTPException(401, str(e))
+    r = JSONResponse({"ok": True, "user": auth.session_user(token)})
+    r.set_cookie(auth.COOKIE, token, httponly=True, samesite="strict", max_age=auth.SESSION_HOURS * 3600)
+    return r
+
+
+@app.post("/api/logout")
+def do_logout(request: Request):
+    auth.logout(request.cookies.get(auth.COOKIE))
+    audit.log("system", "logout", {"user": _user(request)}, actor=_user(request))
+    r = JSONResponse({"ok": True})
+    r.delete_cookie(auth.COOKIE)
+    return r
+
+
+@app.get("/api/me")
+def me(request: Request):
+    return request.state.user
+
+
+class PwChange(BaseModel):
+    old: str
+    new: str
+
+
+@app.post("/api/me/password")
+def change_pw(body: PwChange, request: Request):
+    try:
+        auth.change_password(_user(request), body.old, body.new)
+    except (PermissionError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+class NewUser(BaseModel):
+    username: str
+    name: str
+    role: str
+    password: str
+
+
+@app.get("/api/users")
+def users():
+    return {"users": auth.list_users(), "roles": auth.ROLES}
+
+
+@app.post("/api/users")
+def add_user(body: NewUser, request: Request):
+    try:
+        auth.create_user(body.username.strip(), body.name.strip(), body.role, body.password, by=_user(request))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/users/{username}/active")
+def user_active(username: str, active: bool, request: Request):
+    if username == _user(request):
+        raise HTTPException(400, "you cannot disable your own account")
+    auth.set_active(username, active, _user(request))
+    return {"ok": True}
+
+
+@app.get("/api/security")
+def security_status():
+    return {"encryption": vault.info(), "models": modelguard.status(ai.OLLAMA),
+            "access": {"roles": auth.ROLES, "session_hours": auth.SESSION_HOURS,
+                       "lockout": f"{auth.MAX_FAILS} failures -> {auth.LOCK_SECONDS // 60} min"},
+            "system_audit": audit.verify("system")}
+
+
+@app.post("/api/admin/models/pin")
+def repin(request: Request):
+    d = modelguard.pin(ai.OLLAMA)
+    audit.log("system", "models.pinned", {"ocr": list(d["ocr"]), "llm": list(d["llm"])}, actor=_user(request))
+    return {"ok": True}
 
 
 def _case(cid: str) -> dict:
@@ -32,7 +168,9 @@ def _case(cid: str) -> dict:
 
 @app.get("/api/status")
 def status():
-    return {"ai": ai.status(), "demo_available": DEMO.exists()}
+    return {"ai": {**ai.status(), "vision": "YOLOv8n ONNX + OpenCV MOG2" if vision.yolo_available() else "motion only",
+                   "speech": f"faster-whisper {transcribe.SIZE}" if transcribe.available() else None},
+            "demo_available": DEMO.exists()}
 
 
 @app.get("/api/cases")
@@ -46,6 +184,15 @@ def load_demo():
         subprocess.run([sys.executable, str(ROOT / "demo" / "make_demo.py")], check=True)
     with _run_lock:
         cid = pipeline.run_case("Demo · Shop theft, FIR 0417/2026 (synthetic)", DEMO)
+    return {"id": cid}
+
+
+@app.post("/api/cases/demo-chronos")
+def load_demo2():
+    if not DEMO2.exists():
+        subprocess.run([sys.executable, str(ROOT / "demo" / "make_chronos.py")], check=True)
+    with _run_lock:
+        cid = pipeline.run_case("Demo · Market chase, 4 devices with wrong clocks (synthetic)", DEMO2)
     return {"id": cid}
 
 
@@ -90,10 +237,10 @@ def get_case(cid: str):
 
 @app.get("/api/cases/{cid}/pages/{name}")
 def page_image(cid: str, name: str):
-    p = (db.DATA / "cases" / cid / "pages" / Path(name).name)
+    p = (db.DATA / "cases" / cid / "pages" / (Path(name).name + ".enc"))
     if not p.exists():
         raise HTTPException(404)
-    return FileResponse(p)
+    return Response(vault.decrypt_bytes(p), media_type="image/png")
 
 
 class Review(BaseModel):
@@ -103,26 +250,26 @@ class Review(BaseModel):
 
 
 @app.post("/api/cases/{cid}/findings/{fid}/review")
-def review_finding(cid: str, fid: str, r: Review):
+def review_finding(cid: str, fid: str, r: Review, request: Request):
     if r.status not in {"open", "accepted", "dismissed", "fixed"}:
         raise HTTPException(400, "bad status")
     f = db.one("findings", "id=? and case_id=?", (fid, cid))
     if not f:
         raise HTTPException(404)
     db.update("findings", fid, {"status": r.status, "note": r.note})
-    audit.log(cid, "finding.reviewed", {"finding": fid, "rule": f["rule"], "status": r.status, "note": r.note}, actor=r.reviewer)
+    audit.log(cid, "finding.reviewed", {"finding": fid, "rule": f["rule"], "status": r.status, "note": r.note}, actor=_user(request))
     return {"ok": True}
 
 
 @app.post("/api/cases/{cid}/links/{lid}/review")
-def review_link(cid: str, lid: str, r: Review):
+def review_link(cid: str, lid: str, r: Review, request: Request):
     if r.status not in {"confirmed", "rejected", "suggested"}:
         raise HTTPException(400, "bad status")
     l = db.one("links", "id=? and case_id=?", (lid, cid))
     if not l:
         raise HTTPException(404)
     db.update("links", lid, {"status": r.status})
-    audit.log(cid, "link.reviewed", {"link": lid, "tier": l["tier"], "status": r.status, "note": r.note}, actor=r.reviewer)
+    audit.log(cid, "link.reviewed", {"link": lid, "tier": l["tier"], "status": r.status, "note": r.note}, actor=_user(request))
     return {"ok": True}
 
 
@@ -150,7 +297,8 @@ def get_report(rid: str):
     r = db.one("reports", "id=?", (rid,))
     if not r:
         raise HTTPException(404)
-    return FileResponse(r["path"], media_type="application/pdf", filename=f"{rid}.pdf")
+    return Response(vault.decrypt_bytes(r["path"]), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{rid}.pdf"'})
 
 
 @app.post("/api/verify-report")
@@ -179,7 +327,8 @@ def get_seal_zip(sid: str):
     s = db.one("seals", "id=?", (sid,))
     if not s:
         raise HTTPException(404)
-    return FileResponse(s["path"], media_type="application/zip", filename=f"{sid}.zip")
+    return Response(vault.decrypt_bytes(s["path"]), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{sid}.zip"'})
 
 
 @app.get("/api/seals/{sid}/seal.json")
@@ -187,7 +336,7 @@ def get_seal_json(sid: str):
     s = db.one("seals", "id=?", (sid,))
     if not s:
         raise HTTPException(404)
-    with zipfile.ZipFile(s["path"]) as z:
+    with zipfile.ZipFile(io.BytesIO(vault.decrypt_bytes(s["path"]))) as z:
         return Response(z.read("seal.json"), media_type="application/json")
 
 
@@ -195,6 +344,95 @@ def get_seal_json(sid: str):
 def seal_key():
     k = seal.public_info()
     return {"fingerprint": k["fingerprint"], "issuer": k["issuer"], "public_key": k["public_key"]}
+
+
+@app.post("/api/cases/{cid}/reverify")
+def reverify(cid: str, request: Request):
+    """Tamper check: decrypt every protected copy, recompute its hashes and compare with the intake hashes."""
+    _case(cid)
+    out = []
+    for f in db.select("files", "case_id=?", (cid,)) + db.select("documents", "case_id=?", (cid,)):
+        r = intake.reverify(f["stored_path"])
+        same = r.get("readable") and r["sha256"] == f["sha256"]
+        out.append({"name": f["name"], "intake_sha256": f["sha256"], "now_sha256": r.get("sha256"),
+                    "result": "unchanged" if same else "CHANGED", "detail": r.get("error")})
+    changed = [o["name"] for o in out if o["result"] != "unchanged"]
+    audit.log(cid, "integrity.reverified", {"files": len(out), "changed": changed}, actor=_user(request))
+    return {"checked": len(out), "changed": len(changed), "files": out, "audit": audit.verify(cid)}
+
+
+@app.get("/api/cases/{cid}/ai")
+def ai_outputs(cid: str):
+    _case(cid)
+    rows = db.select("ai_outputs", "case_id=?", (cid,), "created")
+    for r in rows:
+        r["output_hash_ok"] = provenance.verify(r)
+    return rows
+
+
+@app.post("/api/cases/{cid}/files/{fid}/enhance")
+def enhance(cid: str, fid: str, t: float, request: Request):
+    f = db.one("files", "id=? and case_id=?", (fid, cid))
+    if not f:
+        raise HTTPException(404)
+    with vault.plaintext_copy(f["stored_path"], suffix=Path(f["name"]).suffix) as tmp:
+        try:
+            orig, enh, params = vision.enhance_frame(tmp, t)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    import hashlib
+    rec = provenance.record(cid, "enhancement", fid, f["sha256"], [], {**params, "frame_sha256": hashlib.sha256(orig).hexdigest()},
+                            {"enhanced_png_sha256": hashlib.sha256(enh).hexdigest(), "label": "DERIVED - not original evidence"},
+                            actor=_user(request))
+    return {"id": rec["id"], "params": params, "original": base64.b64encode(orig).decode(),
+            "enhanced": base64.b64encode(enh).decode(), "output_sha256": rec["output_sha256"]}
+
+
+@app.get("/api/cases/{cid}/timeline")
+def get_timeline(cid: str):
+    from . import timeline
+    c = _case(cid)
+    ev = [{"stage": "received", "at": c["created"][:19].replace("T", " "), "source": "TraceSure intake (UTC)"}]
+    s = db.select("seals", "case_id=?", (cid,), "created desc")
+    if s:
+        ev.append({"stage": "sealed", "at": s[0]["created"][:19].replace("T", " "), "source": f"{s[0]['id']} (UTC)"})
+    files = db.select("files", "case_id=?", (cid,))
+    for f in files:
+        (f.get("media") or {}).pop("fingerprint", None)
+    return {"exhibits": timeline.build(files, db.select("records", "case_id=?", (cid,)),
+                                       db.select("links", "case_id=?", (cid,)), ev)}
+
+
+def _chronos(cid: str) -> dict:
+    row = next((o for o in db.select("ai_outputs", "case_id=?", (cid,)) if o["kind"] == "chronos"), None)
+    if not row:
+        raise HTTPException(404, "Chronos needs at least two recordings in the case")
+    return row["data"]
+
+
+class ClaimIn(BaseModel):
+    text: str = ""
+    claim: dict | None = None
+
+
+@app.post("/api/cases/{cid}/claims/parse")
+def claim_parse(cid: str, body: ClaimIn):
+    ch = _chronos(cid)
+    day = next((datetime.strptime(x["time"][:19], "%Y-%m-%d %H:%M:%S") for x in ch["timeline"] if x["kind"] != "call"),
+               datetime.now())
+    return {"claim": claims.parse(body.text, claims.places_from(ch), day),
+            "places": [{"id": p["id"], "label": p["label"]} for p in claims.places_from(ch)],
+            "subjects": sorted({x["subject"] for x in ch["timeline"] if x.get("subject")})}
+
+
+@app.post("/api/cases/{cid}/claims/test")
+def claim_test(cid: str, body: ClaimIn, request: Request):
+    ch = _chronos(cid)
+    res = claims.evaluate(body.claim or {}, ch)
+    rec = provenance.record(cid, "claim_test", None, None, [], {"statement": body.text, "claim": body.claim},
+                            {"verdict": res["verdict"], "evidence": res.get("evidence"), "uncorrected": res.get("uncorrected_verdict")},
+                            actor=_user(request))
+    return {**res, "id": rec["id"], "output_sha256": rec["output_sha256"]}
 
 
 @app.get("/api/cases/{cid}/audit")

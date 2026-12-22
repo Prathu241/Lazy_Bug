@@ -98,14 +98,16 @@ def render_clip(out: Path, *, seed: int, label: str, clock_start: datetime,
             img.save(td / f"f_{i:04d}.png")
 
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(td / "f_%04d.png")]
-        if audio:
+        if isinstance(audio, (str, Path)):
+            cmd += ["-i", str(audio)]
+        elif audio:
             cmd += ["-f", "lavfi", "-i", f"sine=frequency={300 + seed}:duration={seconds}"]
         if out.suffix == ".dav":
             cmd += ["-c:v", "mjpeg", "-q:v", "4"]
         else:
             cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "26"]
         if audio:
-            cmd += ["-c:a", "aac", "-shortest"]
+            cmd += ["-af", "apad", "-c:a", "aac", "-shortest"]
         cmd += ["-metadata", f"creation_time={creation_utc}"]
         if comment:
             cmd += ["-metadata", f"comment={comment}"]
@@ -113,6 +115,51 @@ def render_clip(out: Path, *, seed: int, label: str, clock_start: datetime,
             cmd += ["-f", container_fmt]
         cmd += [str(out)]
         subprocess.run(cmd, check=True)
+
+
+NARRATION = ("It is nine twelve at night. I am outside the Example Nagar general store. "
+             "A man in a brown shirt is taking things from the shelf near the counter and putting them in a bag. "
+             "He is walking towards the door now.")
+
+
+def speech_wav(text: str, out: Path) -> Path | None:
+    """Offline text-to-speech with the Windows speech engine (synthetic witness narration)."""
+    ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+          f"$s.Rate = 0; $s.SetOutputToWaveFile('{out}'); $s.Speak('{text}'); $s.Dispose()")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, timeout=120)
+        return out if out.exists() else None
+    except Exception:
+        return None
+
+
+def write_cdr(path: Path):
+    """Synthetic cell-tower dump around the shop, 20:30-21:45 IST. All numbers are fictional."""
+    rng = random.Random(4)
+    towers = [("404-45-1101-2231", "Example Nagar Main Rd (fictional)", "12.9810", "77.6010"),
+              ("404-45-1101-2232", "Example Nagar Market (fictional)", "12.9825", "77.6032")]
+    rows = []
+    base = datetime(2026, 11, 14, 20, 30, 0)
+    others = [f"90000{n:05d}" for n in rng.sample(range(10000, 99999), 18)]
+    for _ in range(46):
+        a, b = rng.sample(others, 2)
+        t = base + timedelta(seconds=rng.randint(0, 75 * 60))
+        tw = rng.choice(towers)
+        rows.append([a, b, t.strftime("%Y-%m-%d %H:%M:%S"), rng.randint(5, 240), rng.choice(["MO", "MT", "SMS-MO"]),
+                     f"35{rng.randint(10**12, 10**13 - 1)}", *tw])
+    # two numbers in repeated contact just before and during the incident
+    for k, mins in enumerate([52, 58, 63, 66, 71]):
+        t = base + timedelta(minutes=mins)
+        a, b = ("9000011111", "9000022222") if k % 2 == 0 else ("9000022222", "9000011111")
+        rows.append([a, b, t.strftime("%Y-%m-%d %H:%M:%S"), 20 + 7 * k, "MO", "352211009988776", *towers[1]])
+    # the witness phone (IMEI from the seizure inventory) on the market tower at 21:12
+    rows.append(["9000033333", "100", "2026-11-14 21:12:45", 64, "MO", "358821045519023", *towers[1]])
+    rows.sort(key=lambda r: r[2])
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["Calling number", "Called number", "Call start (IST)", "Duration (s)", "Call type", "IMEI",
+                    "Cell ID", "Tower address", "Lat", "Lon"])
+        w.writerows(rows)
 
 
 def transcode(src: Path, dst: Path):
@@ -231,11 +278,14 @@ def main():
     phone = EVID / "VID_20261114_211210.mp4"
     # Phone recorded at 21:12:10 IST = 15:42:10 UTC
     render_clip(phone, seed=53, label="PHONE", clock_start=datetime(2026, 11, 14, 21, 12, 10),
-                creation_utc="2026-11-14T15:42:10Z", comment=f"{PHONE_MODEL}", audio=True)
+                creation_utc="2026-11-14T15:42:10Z", comment=f"{PHONE_MODEL}",
+                audio=speech_wav(NARRATION, (OUT / "narration.wav").resolve()) or True)
+    (OUT / "narration.wav").unlink(missing_ok=True)
 
     H = {p.name: hashes(p) for p in [ch01, ch02, ex_a, ex_b, phone]}
 
-    print("Writing hash report, transformation log, inventory ...")
+    print("Writing hash report, transformation log, inventory, tower dump ...")
+    write_cdr(DOCS / "tower_dump_CDR_20261114.csv")
     with open(DOCS / "FSL_hash_report.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["Exhibit", "File name", "Algorithm", "Hash value", "Examiner", "Date"])

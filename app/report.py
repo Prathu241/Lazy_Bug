@@ -153,6 +153,7 @@ def build_report(case_id: str, base_url: str) -> dict:
         rows.append([Paragraph(esc(a), SM), Paragraph(esc(names.get(l["b_id"], l["b_id"])), SM), tier[l["tier"]], l["rule"],
                      f"{l['status']}" + (f" ({round(l['score'] * 100)}%)" if l.get("score") else "")])
     el.append(_table(rows, [52 * mm, 52 * mm, 32 * mm, 22 * mm, 22 * mm]))
+    el.extend(_ai_sections(case_id, files, docs, links, recs))
 
     def footer(canvas, d):
         canvas.saveState()
@@ -165,8 +166,9 @@ def build_report(case_id: str, base_url: str) -> dict:
     doc.build(el, onFirstPage=footer, onLaterPages=footer)
     pdf = buf.getvalue()
     sha = hashlib.sha256(pdf).hexdigest()
-    path = db.DATA / "cases" / case_id / f"{report_id}.pdf"
-    path.write_bytes(pdf)
+    from . import vault
+    path = db.DATA / "cases" / case_id / f"{report_id}.pdf.enc"
+    vault.encrypt_bytes(pdf, path)
     db.insert("reports", {"id": report_id, "case_id": case_id, "created": created, "sha256": sha,
                           "content_hash": content_hash, "path": str(path)})
     audit.log(case_id, "report.generated", {"report_id": report_id, "pdf_sha256": sha, "content_hash": content_hash})
@@ -231,3 +233,126 @@ def build_draft(case_id: str, file_id: str) -> bytes:
     doc.build(el)
     audit.log(case_id, "draft.generated", {"file": f["name"], "sha256": f["sha256"]})
     return buf.getvalue()
+
+
+def _ai_sections(case_id, files, docs, links, recs) -> list:
+    """Sections 5-10: AI / computer vision, transcripts, CDR, relationships, provenance, security."""
+    import io as _io
+    from reportlab.platypus import Image as RLImage
+    from . import modelguard, provenance, vault, ai as _ai
+    outs = db.select("ai_outputs", "case_id=?", (case_id,), "created")
+    names = {f["id"]: f["name"] for f in files}
+    el = [Paragraph("5. AI and computer-vision analysis (indicators for human review)", H2),
+          Paragraph("Motion detection (OpenCV MOG2) and object detection (YOLOv8n, ONNX) on frames sampled at 2 fps; "
+                    "on-screen text by RapidOCR; clock continuity and content-jump checks for possible edits; sharpness for "
+                    "blur. Wall-clock times use the file's recorded creation time (IST).", SM)]
+    for o in [o for o in outs if o["kind"] == "vision"]:
+        v = o["data"]
+        el.append(Paragraph(f"<b>{esc(names.get(o['file_id'], o['file_id']))}</b> · {v.get('frames_analysed')} frames · "
+                            f"{esc(v.get('detector'))}", B))
+        rows = [["#", "Video time", "Wall clock (IST)", "What", "Direction"]]
+        for e in v.get("events", []):
+            rows.append([e["n"], f"{e['start']}–{e['end']} s", f"{e.get('wall_start', '—')}–{e.get('wall_end', '—')}",
+                         Paragraph(esc(e["what"]), SM), e.get("direction") or "—"])
+        if len(rows) > 1:
+            el.append(_table(rows, [8 * mm, 26 * mm, 34 * mm, 80 * mm, 26 * mm]))
+            kf = db.DATA / "cases" / case_id / "pages" / (v["events"][0]["keyframe"] + ".enc")
+            if kf.exists():
+                el.append(RLImage(_io.BytesIO(vault.decrypt_bytes(kf)), width=72 * mm, height=40.5 * mm))
+        cc = v.get("clock_check")
+        ind = "; ".join(i["text"] for i in v.get("indicators", [])) or "no edit or quality indicators"
+        el.append(Paragraph(("On-screen clock: " + ", ".join(f"{p['t']} s → {p['clock']}" for p in cc["points"])
+                             + (" (advances with playback)" if cc["consistent"] else " (DOES NOT advance with playback)")
+                             if cc else "On-screen clock: not found") + f". Indicators: {esc(ind)}.", SM))
+    tr = [o for o in outs if o["kind"] == "transcript"]
+    el.append(Paragraph("6. Speech transcripts (faster-whisper, offline)", H2))
+    if not tr:
+        el.append(Paragraph("No media with speech.", SM))
+    for o in tr:
+        t = o["data"]
+        el.append(Paragraph(f"<b>{esc(names.get(o['file_id'], o['file_id']))}</b> · language {esc(t['language'])} "
+                            f"({t['language_prob']:.0%}) · {esc(t['model'])}", B))
+        rows = [["Time", "Wall clock", "Text", "Conf."]]
+        for sgm in t["segments"]:
+            rows.append([f"{sgm['start']}–{sgm['end']} s", sgm.get("wall", "—"), Paragraph(esc(sgm["text"]), SM),
+                         f"{sgm['conf']:.0%}" + (" (low)" if sgm["low_confidence"] else "")])
+        el.append(_table(rows, [24 * mm, 20 * mm, 118 * mm, 12 * mm]))
+    cd = next((o for o in outs if o["kind"] == "cdr_analysis"), None)
+    el.append(Paragraph("7. Call detail records / tower dump", H2))
+    if cd:
+        c = cd["data"]
+        el.append(Paragraph(f"{c['rows']} records; {c['in_window']} in the incident window {c['window'][0]} – {c['window'][1]} "
+                            f"(video evidence ± 30 min); {c['unique_numbers']} distinct numbers on "
+                            f"{len(c['towers'])} tower(s).", B))
+        rows = [["Number A", "Number B", "Contacts in window"]] + [[p["a"], p["b"], p["calls"]] for p in c["top_pairs"][:6]]
+        el.append(_table(rows, [50 * mm, 50 * mm, 40 * mm]))
+        for dl in c["device_links"]:
+            el.append(Paragraph(f"Device match: IMEI {esc(dl['imei'])} (number {esc(dl['number'])}) seen at {esc(dl['time'])} on "
+                                f"{esc(dl['tower'])}, the same IMEI as the seized device for <b>{esc(dl['file'])}</b>. "
+                                + (f"Consistent with that video's recording window {dl['video_window']}." if dl.get("consistent_with_video")
+                                   else f"{dl.get('minutes_from_video', '?')} min away from the video's recording window." if dl.get("video_window") else ""), SM))
+    else:
+        el.append(Paragraph("No call detail records in this package.", SM))
+    el.append(Paragraph("8. How each item relates to the case", H2))
+    rows = [["Evidence", "Recorded in", "Linked to", "AI summary"]]
+    for f in files:
+        ins = [l for l in links if l["b_id"] == f["id"]]
+        docs_in = sorted({(next((d["name"] for d in docs if d["id"] == recs.get(l["a_id"], {}).get("doc_id")), None) or names.get(l["a_id"], "")) for l in ins} - {""})
+        outs_from = [names.get(l["b_id"], "") for l in links if l["a_id"] == f["id"]]
+        v = next((o["data"] for o in outs if o["kind"] == "vision" and o["file_id"] == f["id"]), None)
+        t = next((o["data"] for o in outs if o["kind"] == "transcript" and o["file_id"] == f["id"]), None)
+        summ = []
+        if v:
+            summ.append(f"{len(v['events'])} activity event(s)" + (f" from {v['events'][0].get('wall_start')}" if v["events"] and v["events"][0].get("wall_start") else ""))
+        if t:
+            summ.append("speech: \u201c" + t["text"][:90] + ("…\u201d" if len(t["text"]) > 90 else "\u201d"))
+        if any(l["rule"] == "CDR-IMEI" for l in ins):
+            summ.append("device seen in tower dump")
+        rows.append([Paragraph(f"<b>{esc(f['name'])}</b><br/>{esc((f.get('media') or {}).get('exhibit') or '')}", SM),
+                     Paragraph(esc(", ".join(docs_in) or "—"), SM), Paragraph(esc(", ".join(outs_from) or "—"), SM),
+                     Paragraph(esc("; ".join(summ) or "—"), SM)])
+    el.append(_table(rows, [42 * mm, 52 * mm, 34 * mm, 52 * mm]))
+    el.append(Paragraph("9. AI output provenance (each output is a derived item with its own hashes)", H2))
+    rows = [["ID", "Kind", "Input", "Model (pinned SHA-256)", "Output SHA-256", "OK"]]
+    for o in outs:
+        ms = ", ".join(f"{m['name']} {(m['sha256'] or '')[:10]}" for m in o["detail"]["models"]) or "deterministic analysis"
+        rows.append([o["id"], o["kind"], Paragraph(esc(names.get(o["file_id"], "CDR document" if o["kind"] == "cdr_analysis" else "—")), SM),
+                     Paragraph(f"<font face='{MONO}' size=6>{esc(ms)}</font>", SM),
+                     Paragraph(f"<font face='{MONO}' size=6>{o['output_sha256'][:32]}</font>", SM),
+                     "yes" if provenance.verify(o) else "NO"])
+    el.append(_table(rows, [24 * mm, 20 * mm, 34 * mm, 50 * mm, 40 * mm, 10 * mm]))
+    ch = next((o for o in outs if o["kind"] == "chronos"), None)
+    if ch:
+        C = ch["data"]
+        el.append(Paragraph("11. Chronos: device clocks reconciled and one corrected timeline", H2))
+        el.append(Paragraph("Shared moments recorded by several devices (light flashes, the same sound, network time) give "
+                            "equations between device clocks, solved together by weighted least squares.", SM))
+        rows = [["Device", "Clock showed", "True time", "Error", "Status"]]
+        for d in C["devices"]:
+            rows.append([Paragraph(esc(d["name"]), SM), d["shows_at_start"][11:21], (d["true_at_start"] or "—")[11:21],
+                         Paragraph(f"{esc(d['offset_text'])} ± {d['sigma_s']} s", SM), Paragraph(esc(d["status"]), SM)])
+        el.append(_table(rows, [50 * mm, 26 * mm, 26 * mm, 42 * mm, 36 * mm]))
+        for c in C["checks"]:
+            el.append(Paragraph(("✓ " if c["ok"] else "✗ ").replace("✓", "[OK]").replace("✗", "[CONFLICT]") + esc(c["text"]), SM))
+        rows = [["True time", "Event", "Source"]]
+        for x in C["timeline"]:
+            rows.append([x["time"][11:21], Paragraph(esc(x["text"]), SM), Paragraph(esc(x["source"]), SM)])
+        el.append(_table(rows[:45], [24 * mm, 104 * mm, 52 * mm]))
+        tests = [o for o in outs if o["kind"] == "claim_test"]
+        if tests:
+            el.append(Paragraph("12. Statements tested against the evidence", H2))
+            rows = [["Statement", "Verdict", "Raw clocks would say", "Evidence"]]
+            for o in tests:
+                ev = "; ".join(f"{e['time']} {e['source']}" for e in (o["data"].get("evidence") or [])[:4]) or "—"
+                rows.append([Paragraph(esc(o["detail"]["params"].get("statement") or ""), SM), o["data"]["verdict"],
+                             o["data"].get("uncorrected") or "—", Paragraph(esc(ev), SM)])
+            el.append(_table(rows, [70 * mm, 26 * mm, 30 * mm, 54 * mm]))
+    ms = modelguard.status(_ai.OLLAMA)
+    vi = vault.info()
+    el.append(Paragraph("Security and integrity at the time of this report", H2))
+    el.append(Paragraph(
+        f"Encryption at rest: {esc(vi['algorithm'])}, per-file keys, master key protected by {esc(vi['key_protection'])} "
+        f"(key id {vi['key_id']}). AI models pinned: {sum(m['ok'] for m in ms['models'])}/{len(ms['models'])} verified "
+        f"({esc(ms['pinned_at'] or '')}). AI host local only: {'yes' if ms['ai_host']['local'] else 'NO'}. "
+        "Access is role-based and every action is in the hash-chained audit log.", SM))
+    return el

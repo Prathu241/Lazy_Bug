@@ -7,9 +7,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-DATA = Path(os.environ.get("TRACESURE_DATA", ROOT / "data"))
-DATA.mkdir(parents=True, exist_ok=True)
+from .db_paths import DATA, ROOT
+from . import vault
 DB_PATH = DATA / "tracesure.db"
 
 _lock = threading.RLock()
@@ -44,26 +43,36 @@ with conn() as _c:
     _c.executescript(SCHEMA)
 
 
-def _enc(v):
-    return json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+def _enc(v, col: str = ""):
+    if isinstance(v, (dict, list)):
+        v = json.dumps(v, ensure_ascii=False)
+    if col in JSON_COLS and isinstance(v, str):
+        v = vault.enc_field(v)  # sensitive JSON columns are encrypted at rest
+    return v
+
+
+def seal_text(v: str) -> str:
+    return vault.enc_field(v)
 
 
 def insert(table: str, row: dict):
     cols = ",".join(row)
     q = ",".join("?" for _ in row)
     with _lock, conn() as c:
-        c.execute(f"insert or replace into {table}({cols}) values({q})", [_enc(v) for v in row.values()])
+        c.execute(f"insert or replace into {table}({cols}) values({q})", [_enc(v, k) for k, v in row.items()])
 
 
 def update(table: str, key: str, row: dict):
     sets = ",".join(f"{k}=?" for k in row)
     with _lock, conn() as c:
-        c.execute(f"update {table} set {sets} where id=?", [_enc(v) for v in row.values()] + [key])
+        c.execute(f"update {table} set {sets} where id=?", [_enc(v, k) for k, v in row.items()] + [key])
 
 
 def _dec(r: sqlite3.Row) -> dict:
     d = dict(r)
     for k in JSON_COLS & d.keys():
+        if isinstance(d[k], str) and d[k].startswith(vault.FIELD_PREFIX):
+            d[k] = vault.dec_field(d[k])
         if isinstance(d[k], str) and d[k][:1] in "[{":
             d[k] = json.loads(d[k])
     return d
@@ -82,5 +91,11 @@ def one(table: str, where: str, args=()) -> dict | None:
 
 def delete_case_rows(case_id: str):
     with _lock, conn() as c:
-        for t in ["files", "documents", "records", "links", "findings"]:
+        for t in ["files", "documents", "records", "links", "findings", "ai_outputs"]:
             c.execute(f"delete from {t} where case_id=?", (case_id,))
+
+
+def update_by(table: str, keycol: str, key, row: dict):
+    sets = ",".join(f"{k}=?" for k in row)
+    with _lock, conn() as c:
+        c.execute(f"update {table} set {sets} where {keycol}=?", [_enc(v, k) for k, v in row.items()] + [key])

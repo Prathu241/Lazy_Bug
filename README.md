@@ -56,23 +56,6 @@ no false alarms, in about 10 seconds on a laptop:
 - **Hash-chained audit log**: editing any past event breaks the chain.
 - **Lineage graph**: originals → submitted files → certificates, with conflicts in red.
 
-## Court-Ready Seal
-
-Click **Create Court-Ready Seal** on a case. TraceSure signs a manifest (every exhibit's hashes, certificate
-data, lineage, findings with review status, audit-chain head) with an **Ed25519** key and produces a ZIP:
-
-| File | Purpose |
-|---|---|
-| `seal.json` | the exact signed manifest text, signature and public key |
-| `verify.html` | stand-alone offline verifier: checks the signature and recomputes each evidence file's SHA-256 in the browser (WebCrypto) |
-| `seal_certificate.pdf` | one-page summary with QR code (seal ID, manifest hash, key fingerprint) |
-| `verification_report.pdf` | full findings report |
-| `public_key.pem`, `README.txt` | key and instructions |
-
-Anyone (prosecutor, defence, court) can verify without trusting TraceSure: an edited manifest fails the
-signature; an evidence file with even one changed byte shows as "altered". The prototype key in
-`data/keys/` is a demo key; a real deployment would use the issuing lab's key, published by fingerprint.
-
 ## Layout
 
 ```
@@ -94,3 +77,39 @@ PDF/PNG/JPG/CSV/XLSX as documents. Tables are recognised by their column names
 - Hindi-only handwritten fields need the optional vision model.
 - Audio fingerprinting, E01 images, proprietary DVR codecs and eSakshya/ICJS integration are roadmap items.
 - Use synthetic data only. TraceSure never declares evidence authentic, tampered or admissible.
+
+## Security layers
+
+| # | Layer | How |
+|---|---|---|
+| 1 | Network | Server binds to 127.0.0.1; the AI server address must be loopback or the call is refused. No cloud APIs. |
+| 2 | Access | Login with roles (admin, forensic expert, investigating officer, public prosecutor), scrypt password hashes, HttpOnly session cookie, 8 h sessions, lockout after 5 failures. Deny by default. |
+| 3 | Encryption at rest | AES-256-GCM per file (evidence copies, pages, reports, seals, signing key) and for sensitive database fields. Master key protected by Windows DPAPI. |
+| 4 | AI model integrity | `models.lock.json` pins the SHA-256 of every OCR model and the digest of every local LLM; a changed model is refused. Re-pin: `python -m app.modelguard pin`. |
+| 5 | Evidence integrity | Hashes at intake; **Re-check integrity** decrypts and re-hashes every protected copy. |
+| 6 | Audit | Hash-chained log, including sign-ins, denials and user changes (case `system`). |
+| 7 | Outputs | Report QR + SHA-256 register; Ed25519-signed seal that verifies offline. |
+
+First run creates one account per role; the passwords are written to `data/keys/initial_accounts.txt`. Sign in as admin, change them, then delete that file.
+
+## AI / computer vision (all offline)
+
+| Task | Model / method | Runs with |
+|---|---|---|
+| Activity in CCTV | OpenCV MOG2 background subtraction, 2 fps | OpenCV |
+| Object labels (person, vehicle, bag, phone, knife…) | YOLOv8n | onnxruntime (`models/yolov8n.onnx`) |
+| On-screen text, certificates, number plates | PaddleOCR v4 models | RapidOCR / onnxruntime |
+| Edit indicators | burned-in clock continuity, perceptual-hash content jumps | OpenCV + OCR |
+| Blur | variance of the Laplacian; enhancement = bicubic x2 + CLAHE + unsharp, watermarked DERIVED | OpenCV |
+| Speech transcript (Hindi, English, …) | Whisper base | faster-whisper (`models/whisper-base`) |
+| CDR / tower dump | incident window, contact pairs, IMEI ↔ seized device match | pandas |
+| Explanations | qwen2.5-coder (any local model) | Ollama on 127.0.0.1 |
+
+Every AI output is stored as a derived item with the input hash, the pinned model hash, the parameters and the output hash (`ai_outputs` table, audit log, report section 9).
+
+One-time model setup (needs internet once; the models are not in git):
+```
+python -c "from app import transcribe; transcribe.download()"
+pip install ultralytics && yolo export model=yolov8n.pt format=onnx opset=12   # in a separate venv; copy yolov8n.onnx to models/
+python -m app.modelguard pin
+```

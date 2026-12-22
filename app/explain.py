@@ -146,6 +146,14 @@ TEMPLATES = {
         title_hi=f"समय क्षेत्र नहीं लिखा ({v['file']})",
         explanation_hi=f"समय {v['inv']} के साथ समय क्षेत्र नहीं लिखा है। TraceSure इसे IST या UTC नहीं मानता।",
         fix_hi="हर दर्ज समय के साथ समय क्षेत्र लिखें।"),
+    "K1": lambda v: dict(
+        title=f"Impossible order in the chain of custody ({v['file']})",
+        explanation=f"{v['text']}. According to {v['later']} and {v['earlier'] or 'the current date'}, a later step in the "
+                    "evidence's life happened before an earlier one, which cannot be true.",
+        fix="Check both dates against the original seizure memo, lab register and certificate, and correct the wrong record.",
+        title_hi=f"साक्ष्य की हिरासत-श्रृंखला में असंभव क्रम ({v['file']})",
+        explanation_hi=f"{v['text']}। साक्ष्य के जीवन का बाद वाला चरण पहले वाले चरण से पहले दर्ज है, जो संभव नहीं है।",
+        fix_hi="दोनों तिथियों को मूल ज़ब्ती मेमो, लैब रजिस्टर और प्रमाण पत्र से मिलाएँ और गलत रिकॉर्ड सुधारें।"),
 }
 
 

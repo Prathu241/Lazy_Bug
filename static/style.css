@@ -84,3 +84,18 @@ svg text{font-family:"Segoe UI",sans-serif}
 .result{padding:16px;border-radius:8px;margin-top:12px;font-size:15px}
 .result.ok{background:#dcefed;color:#124a47} .result.bad{background:#f8e1dc;color:#7a2618}
 .note{font-size:12px;color:var(--muted);margin-top:14px}
+
+.login{max-width:420px;margin:40px auto}
+.login label{display:block;margin:10px 0;font-weight:600}
+.login input{display:block;width:100%;padding:8px;margin-top:4px;box-sizing:border-box}
+.login .err{color:#a23b2a;min-height:1em}
+#userBox{display:inline-flex;gap:6px;align-items:center}
+.tlrow{display:flex;align-items:stretch;gap:6px;overflow-x:auto;padding-bottom:4px}
+.tlstep{flex:0 0 150px;background:var(--soft);border:1px solid var(--line);border-top:4px solid var(--teal);border-radius:8px;padding:7px 9px;font-size:12.5px}
+.tlstep.bad{border-top-color:var(--red);background:#fbefec}
+.tlstep.missing{border-top-color:var(--gold);border-style:dashed;background:#fbf6ec}
+.tlstep .mono{margin:3px 0;font-size:12px}
+.tlsrc{font-size:11px;line-height:1.3}
+.tlic{font-size:18px}
+.tlarrow{align-self:center;color:var(--muted);font-size:18px}
+.tlarrow.bad{color:var(--red);font-weight:700}

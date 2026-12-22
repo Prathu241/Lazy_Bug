@@ -25,7 +25,7 @@ def log(case_id: str, action: str, payload: dict | None = None, actor: str = "sy
         h = _digest(prev, ts, actor, action, payload)
         with db.conn() as c:
             c.execute("insert into audit(case_id,ts,actor,action,payload,prev_hash,hash) values(?,?,?,?,?,?,?)",
-                      (case_id, ts, actor, action, json.dumps(payload, ensure_ascii=False), prev, h))
+                      (case_id, ts, actor, action, db.seal_text(json.dumps(payload, ensure_ascii=False)), prev, h))
     return h
 
 

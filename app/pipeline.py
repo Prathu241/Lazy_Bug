@@ -4,10 +4,10 @@ from __future__ import annotations
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import audit, db, extract, intake, media
+from . import audit, cdr, chronos, db, extract, intake, media, provenance, transcribe, vault, vision
 from .rules import RULESET_VERSION, Engine
 
 
@@ -18,16 +18,16 @@ def case_dir(case_id: str) -> Path:
 
 
 def analyse_media(f: dict, pages: Path) -> dict:
-    m = media.ffprobe(f["stored_path"])
+    m = media.ffprobe(f["work_path"])
     if m.get("video_codec"):
-        m["clock"] = media.burned_clock(f["stored_path"])
+        m["clock"] = media.burned_clock(f["work_path"])
         if m["clock"]:
             # keep the frame for the source viewer
-            img = media._frame(f["stored_path"], 0.1)
+            img = media._frame(f["work_path"], 0.1)
             if img is not None:
                 from PIL import Image
                 Image.fromarray(img[:, :, ::-1]).save(pages / f"{f['id']}_frame.png")
-        m["fingerprint"] = media.fingerprint(f["stored_path"])
+        m["fingerprint"] = media.fingerprint(f["work_path"])
     return m
 
 
@@ -55,7 +55,7 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
     t = time.perf_counter()
     with ThreadPoolExecutor(max_workers=6) as ex:
         media_jobs = {f["id"]: ex.submit(analyse_media, f, cdir / "pages") for f in files}
-        doc_jobs = {d["id"]: ex.submit(extract.extract_document, d["stored_path"], d["id"], cdir / "pages") for d in docs_in}
+        doc_jobs = {d["id"]: ex.submit(extract.extract_document, d["work_path"], d["id"], cdir / "pages") for d in docs_in}
         for f in files:
             f["media"] = media_jobs[f["id"]].result()
         doc_results = {k: v.result() for k, v in doc_jobs.items()}
@@ -78,6 +78,60 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
     eng = Engine(case_id, files, docs, records)
     links, findings, exhibits = eng.run()
     timing["rules"] = time.perf_counter() - t
+
+    # 7. AI / computer vision on media, and communication-data analysis
+    t = time.perf_counter()
+    ai_out = []  # (kind, file_id, input_sha, models, params, output)
+    windows = []
+
+    def ai_media(f):
+        res = []
+        m = f["media"]
+        start = media.creation_ist(m)
+        if m.get("video_codec"):
+            v = vision.analyse_video(f["work_path"], f["id"], cdir / "pages", start)
+            res.append(("vision", f["id"], f["sha256"], (["yolov8n.onnx"] if vision.yolo_available() else []) + ["rapidocr"],
+                        {"sample_fps": vision.SAMPLE_FPS, "motion": "MOG2(history=20,var=25)", "yolo_conf": 0.35,
+                         "time_reference": "container creation_time (IST)" if start else "none"}, v))
+        if m.get("audio") and transcribe.available():
+            tr = transcribe.transcribe(f["work_path"], start)
+            res.append(("transcript", f["id"], f["sha256"], [f"whisper-{transcribe.SIZE}/model.bin"],
+                        {"beam_size": 5, "vad_filter": True, "temperature": 0.0}, tr))
+        return res
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for r in ex.map(ai_media, files):
+            ai_out.extend(r)
+    for f in files:
+        st = media.creation_ist(f["media"])
+        if st and f["media"].get("duration"):
+            windows.append((f["id"], st, st + timedelta(seconds=f["media"]["duration"])))
+    cdr_rows = [r for r in records if r["kind"] == "cdr_row"]
+    if cdr_rows:
+        inv = [r for r in records if r["kind"] == "inventory_row"]
+        ca = cdr.analyse(cdr_rows, inv, files, windows)
+        cdr_doc = next((d for d in docs if d["id"] == cdr_rows[0]["doc_id"]), None)
+        ai_out.append(("cdr_analysis", None, cdr_doc["sha256"] if cdr_doc else None, [],
+                       {"window": "video evidence span +/- 30 min", "imei_match": "first 14 digits"}, ca))
+        for dl in ca.get("device_links", []):
+            if dl.get("file_id"):
+                links.append({"id": uuid.uuid4().hex[:12], "case_id": case_id, "a_type": "record", "a_id": dl["record_id"],
+                              "b_type": "file", "b_id": dl["file_id"], "tier": 2, "rule": "CDR-IMEI", "score": None,
+                              "status": "documented", "detail": {"imei": dl["imei"], "time": dl["time"], "cell": dl["cell"],
+                                                                 "consistent_with_video": dl.get("consistent_with_video")}})
+    timing["ai_vision"] = time.perf_counter() - t
+
+    # 8. Chronos: reconcile every device clock and build one corrected timeline
+    t = time.perf_counter()
+    if sum(1 for f in files if f["media"].get("video_codec") or f["media"].get("audio")) >= 2:
+        trs = {fid: out for kind, fid, _, _, _, out in ai_out if kind == "transcript"}
+        try:
+            ch = chronos.run(files, records, trs)
+            ai_out.append(("chronos", None, None, ["rapidocr"], {"method": ch["method"], "anchors": ["flash", "audio", "network"],
+                                                                 "checks": ["transit", "speech"]}, ch))
+        except Exception as e:  # never block the case on Chronos
+            audit.log(case_id, "chronos.failed", {"error": str(e)})
+    timing["chronos"] = time.perf_counter() - t
     timing["total"] = time.perf_counter() - t0
 
     # store
@@ -96,10 +150,16 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
         db.insert("links", l)
     for fd in findings:
         db.insert("findings", fd)
+    for kind, fid, isha, models, params, out in ai_out:
+        provenance.record(case_id, kind, fid, isha, models, params, out)
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("Critical", "Major", "Minor")}
     overall = round(sum(e["score"] for e in exhibits) / len(exhibits)) if exhibits else 0
     info = {"timing": {k: round(v, 2) for k, v in timing.items()}, "counts": counts, "exhibits": exhibits,
             "completeness": overall, "ruleset": RULESET_VERSION, "files": len(files), "documents": len(docs)}
+    # rendered pages and video frames are evidence-derived too: encrypt them at rest
+    for p in (cdir / "pages").iterdir():
+        if p.is_file() and p.suffix != ".enc":
+            vault.encrypt_file_inplace(p)
     db.update("cases", case_id, {"status": "ready", "info": info})
     audit.log(case_id, "reconciliation.completed", {"findings": len(findings), "links": len(links), **counts,
                                                     "seconds": info["timing"]["total"]})
