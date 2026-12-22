@@ -298,7 +298,7 @@ def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
             "file_id": d, "name": names[d], "clock_source": clocks[d]["source"],
             "shows_at_start": clocks[d]["base"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-5],
             "true_at_start": (clocks[d]["base"] + timedelta(seconds=s["offset"])).strftime("%Y-%m-%d %H:%M:%S.%f")[:-5] if s["resolved"] else None,
-            "offset_s": round(s["offset"], 2), "offset_text": (fmt_offset(abs(s["offset"]))[1:] + (" slow" if s["offset"] > 0 else " fast")) if abs(s["offset"]) > 0.5 else "on time",
+            "offset_s": round(s["offset"], 2), "offset_text": "unknown" if not s["resolved"] else (fmt_offset(abs(s["offset"]))[1:] + (" slow" if s["offset"] > 0 else " fast")) if abs(s["offset"]) > 0.5 else "on time",
             "sigma_s": round(s["sigma"], 2), "resolved": s["resolved"], "anchors": len(sup),
             "status": ("reference (network time)" if clocks[d]["network_synced"] else
                        "correct" if s["resolved"] and abs(s["offset"]) <= max(1.0, 3 * s["sigma"]) else

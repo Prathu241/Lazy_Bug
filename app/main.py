@@ -15,12 +15,14 @@ from pydantic import BaseModel
 
 import zipfile
 
+import requests
+
 import io
 
 import base64
 from datetime import datetime
 
-from . import ai, audit, auth, claims, db, explain, intake, modelguard, pipeline, provenance, report, seal, transcribe, vault, vision
+from . import ai, audit, auth, claims, db, describe, media, explain, intake, modelguard, pipeline, provenance, report, seal, transcribe, vault, vision
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo" / "case_shop_theft"
@@ -169,7 +171,8 @@ def _case(cid: str) -> dict:
 @app.get("/api/status")
 def status():
     return {"ai": {**ai.status(), "vision": "YOLOv8n ONNX + OpenCV MOG2" if vision.yolo_available() else "motion only",
-                   "speech": f"faster-whisper {transcribe.SIZE}" if transcribe.available() else None},
+                   "speech": f"faster-whisper {transcribe.SIZE}" if transcribe.available() else None,
+                   "video_description": describe.VLM if describe.available() else None},
             "demo_available": DEMO.exists()}
 
 
@@ -401,6 +404,44 @@ def get_timeline(cid: str):
         (f.get("media") or {}).pop("fingerprint", None)
     return {"exhibits": timeline.build(files, db.select("records", "case_id=?", (cid,)),
                                        db.select("links", "case_id=?", (cid,)), ev)}
+
+
+def _describe_file(cid: str, f: dict, user: str) -> dict:
+    if not describe.available():
+        raise HTTPException(503, f"Local vision model {describe.VLM} is not available in Ollama (start Ollama; "
+                                 f"install once with: ollama pull {describe.VLM})")
+    vis = next((o["data"] for o in db.select("ai_outputs", "case_id=? and file_id=?", (cid, f["id"]))
+                if o["kind"] == "vision"), {})
+    with vault.plaintext_copy(f["stored_path"], suffix=Path(f["name"]).suffix) as tmp:
+        try:
+            res = describe.describe_video(tmp, vis, media.creation_ist(f.get("media") or {}))
+        except modelguard.ModelIntegrityError as e:
+            raise HTTPException(409, f"Refused: {e}")
+        except requests.RequestException as e:
+            raise HTTPException(503, f"Local vision model error: {e}")
+    for old in db.select("ai_outputs", "case_id=? and file_id=?", (cid, f["id"])):
+        if old["kind"] == "video_description":
+            with db._lock, db.conn() as c:
+                c.execute("delete from ai_outputs where id=?", (old["id"],))
+    rec = provenance.record(cid, "video_description", f["id"], f["sha256"], [describe.VLM],
+                            {"frames_per_event": 3, "temperature": 0, "seed": 7, "max_events": 4,
+                             "frames_sha256": res["frames_sha256"]}, res, actor=user)
+    return {"id": rec["id"], "file": f["name"], **res}
+
+
+@app.post("/api/cases/{cid}/files/{fid}/describe")
+def describe_one(cid: str, fid: str, request: Request):
+    f = db.one("files", "id=? and case_id=?", (fid, cid))
+    if not f or not (f.get("media") or {}).get("video_codec"):
+        raise HTTPException(404, "video not found")
+    return _describe_file(cid, f, _user(request))
+
+
+@app.post("/api/cases/{cid}/describe-all")
+def describe_all(cid: str, request: Request):
+    _case(cid)
+    vids = [f for f in db.select("files", "case_id=?", (cid,)) if (f.get("media") or {}).get("video_codec")]
+    return {"videos": [_describe_file(cid, f, _user(request)) for f in vids]}
 
 
 def _chronos(cid: str) -> dict:

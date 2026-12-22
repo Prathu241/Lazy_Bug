@@ -186,7 +186,7 @@ function renderCase() {
     <div class="stat"><div class="v">${info.completeness}%</div><div class="l">${t("completeness")}</div></div>
     <div class="stat"><div class="v">${info.timing.total}s</div><div class="l">${t("time")}</div></div>
   </div>
-  <div class="tabs">${["findings", "ai", "ledger", "lineage", "timeline", "documents", "audit"].map((k) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${t(k)}</button>`).join("")}</div>
+  <div class="tabs">${["chronos", "findings", "ai", "ledger", "lineage", "timeline", "documents", "audit"].map((k) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${t(k)}</button>`).join("")}</div>
   <div id="tabbody"></div>
   <p class="note">${t("disclaimer")}</p>`;
   document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; renderCase(); }));
@@ -359,7 +359,9 @@ function tabLedger() {
   $("#tabbody").innerHTML = `<div class="panel scroll"><table class="t"><tr><th>EVD-UUID / file</th><th>Role</th><th>Media</th><th>On-screen clock (AI)</th><th>Hashes</th><th>${t("completeness")}</th><th></th></tr>
   ${S.data.files.map((f) => {
     const m = f.media || {}, e = ex[f.id] || { score: 0, checks: [] };
-    return `<tr><td><span class="mono muted">${esc(f.evd_uuid)}</span><br><b>${esc(f.name)}</b><br><span class="muted">${(f.size / 1024).toFixed(0)} KB${m.exhibit ? " · Exhibit " + esc(m.exhibit) : ""}</span></td>
+    return `<tr><td><span class="mono muted">${esc(f.evd_uuid)}</span><br><b>${esc(f.name)}</b><br><span class="muted">${(f.size / 1024).toFixed(0)} KB${m.exhibit ? " · Exhibit " + esc(m.exhibit) : ""}</span>
+      ${m.intake ? `<div style="margin-top:4px">${m.intake.verification?.matches_source ? `<span class="chip ok" title="${esc(m.intake.verification.method)} · ${esc(m.intake.verification.verified_at)}">✓ copy verified bit-for-bit</span>` : `<span class="chip bad">copy not verified</span>`}</div>
+      <div class="muted" style="font-size:11px;margin-top:2px">Original file dates (UTC):<br>created ${esc((m.intake.source_times.created || "—").replace("T", " ").slice(0, 19))}<br>modified ${esc(m.intake.source_times.modified.replace("T", " ").slice(0, 19))}<br>accessed ${esc(m.intake.source_times.accessed.replace("T", " ").slice(0, 19))}</div>` : ""}</td>
       <td>${esc(f.role)}</td>
       <td>${esc(m.container)}<br>${esc(m.video_codec)} ${m.width || ""}x${m.height || ""}<br>${(m.duration || 0).toFixed(1)} s${m.audio ? " · audio" : ""}<br><span class="muted">created ${esc(m.creation_time)}</span></td>
       <td>${m.clock ? `<span class="mono">${esc(m.clock.value)}</span><br><span class="muted">conf ${Math.round(m.clock.conf * 100)}%</span>` : "—"}</td>
@@ -619,7 +621,8 @@ async function tabAI() {
     output ${o.output_sha256.slice(0, 12)}… ${o.output_hash_ok ? `<span class="chip ok">hash verified</span>` : `<span class="chip bad">hash mismatch</span>`}</div>`;
   let html = `<div class="panel" style="background:#f4f7fb"><b>How the AI runs:</b> every model is a file on this machine, hash-pinned and checked before use.
     Vision: OpenCV MOG2 motion + YOLOv8n (ONNX). Text: RapidOCR (ONNX). Speech: faster-whisper. Explanations: local LLM via Ollama.
-    Each output below is stored as a <b>derived item</b> with the input hash, model hash and output hash. These are indicators for human review, not evidence.</div>`;
+    Each output below is stored as a <b>derived item</b> with the input hash, model hash and output hash. These are indicators for human review, not evidence.
+    <div class="actions"><button class="small gold" onclick="describeAll(this)">📝 Describe every video in sentences (local vision AI)</button></div></div>`;
   for (const o of outs.filter((o) => o.kind === "vision")) {
     const v = o.data, cc = v.clock_check;
     html += `<div class="panel"><b>🎥 ${esc(name(o.file_id))}</b> <span class="sub">· ${v.frames_analysed} frames at ${v.sample_fps} fps · ${esc(v.detector)}</span>
@@ -632,7 +635,7 @@ async function tabAI() {
       ${v.indicators.map((i) => `<div><span class="chip ${i.severity === "Major" ? "bad" : "sug"}">${esc(i.type)}</span> ${esc(i.text)}</div>`).join("")}
       ${v.overlay_text.length ? `<div>On-screen text: ${v.overlay_text.map((x) => `<span class="mono">${esc(x.text)}</span>`).join(", ")}</div>` : ""}</div>
       <div class="actions"><button class="small light" onclick="enhanceFrame('${o.file_id}', ${v.sharpness.blurriest_t}, this)">Enhance least-sharp frame (${v.sharpness.blurriest_t} s) – derived view</button></div>
-      <div id="enh_${o.file_id}"></div>${prov(o)}</div>`;
+      <div id="enh_${o.file_id}"></div>${descBlock(o.file_id)}${prov(o)}</div>`;
   }
   for (const o of outs.filter((o) => o.kind === "transcript")) {
     const t = o.data;
@@ -653,6 +656,36 @@ async function tabAI() {
   const en = outs.filter((o) => o.kind === "enhancement");
   if (en.length) html += `<div class="panel"><b>Derived enhancements</b>${en.map((o) => `<div>${esc(name(o.file_id))} @ ${o.detail.params.t}s</div>${prov(o)}`).join("")}</div>`;
   body.innerHTML = html;
+}
+
+function descBlock(fid) {
+  const d = (S.aiOut || []).find((o) => o.kind === "video_description" && o.file_id === fid);
+  const btn = `<button class="small light" onclick="describeOne('${fid}', this)">📝 ${d ? "Describe again" : "Describe in sentences (local vision AI)"}</button>`;
+  if (!d) return `<div class="actions">${btn}</div>`;
+  const v = d.data;
+  return `<div class="panel" style="background:#f7f4ff;margin-top:8px"><b>📝 What happens (local vision AI · ${esc(v.model)})</b>
+    ${v.segments.map((g) => `<div style="margin-top:6px"><span class="mono">${g.start}–${g.end} s${g.wall ? " · " + esc(g.wall) : ""}</span>
+      <div style="font-size:15px">${esc(g.description || "—")}</div>
+      ${g.people.length ? `<div class="sub">People: ${g.people.map((p) => esc((p.appearance || "?") + " — " + (p.action || "?"))).join("; ")}</div>` : ""}
+      ${g.objects.length ? `<div class="sub">Objects: ${g.objects.map((x) => esc(typeof x === "string" ? x : (x.description || x.type || x.name || JSON.stringify(x)))).join(", ")}</div>` : ""}
+      ${g.setting ? `<div class="sub">Setting: ${esc(g.setting)}</div>` : ""}
+      ${g.uncertain.length ? `<div class="sub">Unclear: ${g.uncertain.map((x) => esc(typeof x === "string" ? x : JSON.stringify(x))).join(", ")}</div>` : ""}
+      <div class="sub">from frames at ${g.frames_at.join(", ")} s</div></div>`).join("")}
+    <div class="sub" style="margin-top:6px">⚠ ${esc(v.note)} · ${v.seconds}s</div>${btn}</div>`;
+}
+
+async function describeOne(fid, btn) {
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> Looking at the frames…`;
+  try { await post(`/api/cases/${S.cid}/files/${fid}/describe`); S.aiOut = null; tabAI(); }
+  catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "📝 Describe in sentences (local vision AI)"; }
+}
+
+async function describeAll(btn) {
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> Describing every video (about 10–20 s each)…`;
+  try { await post(`/api/cases/${S.cid}/describe-all`); S.aiOut = null; tabAI(); }
+  catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "📝 Describe every video in sentences (local vision AI)"; }
 }
 
 async function enhanceFrame(fid, t, btn) {

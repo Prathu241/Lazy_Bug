@@ -54,7 +54,8 @@ def pick_llm() -> str | None:
     models = ollama_models()
     if LLM_MODEL:
         return LLM_MODEL if LLM_MODEL in models else None
-    return models[0] if models else None
+    text = [m for m in models if not any(k in m.lower() for k in ("vl", "llava", "vision", "moondream"))]
+    return text[0] if text else None
 
 
 def status() -> dict:

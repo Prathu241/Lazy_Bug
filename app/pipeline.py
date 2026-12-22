@@ -46,7 +46,9 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
     timing["intake_hash"] = time.perf_counter() - t
     for it in items:
         audit.log(case_id, "evidence.registered", {"evd_uuid": it["evd_uuid"], "name": it["rel_path"],
-                                                   "sha256": it["sha256"], "size": it["size"]})
+                                                   "sha256": it["sha256"], "size": it["size"],
+                                                   "source_times": it["source_times"]})
+        audit.log(case_id, "evidence.copy_verified", {"name": it["rel_path"], **it["verification"]})
 
     files = [it for it in items if it["kind"] == "media"]
     docs_in = [it for it in items if it["kind"] == "document"]
@@ -66,7 +68,8 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
         r = doc_results[d["id"]]
         docs.append({"id": d["id"], "case_id": case_id, "name": d["name"], "rel_path": d["rel_path"],
                      "stored_path": d["stored_path"], "sha256": d["sha256"], "doc_type": r["doc_type"],
-                     "method": r["method"], "pages": {"pages": r["pages"], "table": r.get("table")},
+                     "method": r["method"], "pages": {"pages": r["pages"], "table": r.get("table"),
+                               "intake": {"source_times": d["source_times"], "verification": d["verification"]}},
                      "spans": r["spans"]})
         for rec in r["records"]:
             records.append({"id": uuid.uuid4().hex[:12], "case_id": case_id, "doc_id": d["id"], **rec})
@@ -140,7 +143,9 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
         db.insert("files", {"id": f["id"], "case_id": case_id, "evd_uuid": f["evd_uuid"], "name": f["name"],
                             "rel_path": f["rel_path"], "stored_path": f["stored_path"], "size": f["size"],
                             "md5": f["md5"], "sha1": f["sha1"], "sha256": f["sha256"], "kind": f["kind"],
-                            "role": f.get("role"), "media": {**f["media"], "exhibit": f.get("exhibit")}})
+                            "role": f.get("role"), "media": {**f["media"], "exhibit": f.get("exhibit"),
+                                                            "intake": {"source_times": f["source_times"],
+                                                                       "verification": f["verification"]}}})
     for d in docs:
         db.insert("documents", d)
     for r in records:

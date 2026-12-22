@@ -155,7 +155,7 @@ def evaluate(claim: dict, chronos: dict) -> dict:
     note = None
     if raw_v != v:
         note = (f"With the devices' own (uncorrected) clocks the result would have been {raw_v}"
-                + (f": the camera showed {raw_hits[0][0]['raw'][11:19]} instead of the true {raw_hits[0][1]:%H:%M:%S}" if raw_hits else
-                   f": the true sightings at {', '.join(x['time'] for x in ev)} appear at the wrong time on the device clock") + ".")
+                + "".join(f"; {x['source']} showed {x['raw_time']} for the sighting whose true time is {x['time']}"
+                          for x in ev if x.get("raw_time") and x["raw_time"] != x["time"]) + ".")
     return {"verdict": v, "reason": reason, "evidence": ev, "uncorrected_verdict": raw_v, "clock_note": note,
             "rule": "verdict by fixed rules over the clock-corrected timeline; appearance matches are AI suggestions a human must confirm"}

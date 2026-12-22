@@ -174,6 +174,8 @@ CASE_ACTIONS = {
     "/ai-explain": {"admin", "expert", "io"},
     "/reverify": {"admin", "expert", "io"},
     "/enhance": {"admin", "expert", "io"},
+    "/describe": {"admin", "expert", "io"},
+    "/describe-all": {"admin", "expert", "io"},
 }
 # reviewing: experts and admins decide on links; officers may also decide on findings
 REVIEW = {"findings": {"admin", "expert", "io"}, "links": {"admin", "expert"}}

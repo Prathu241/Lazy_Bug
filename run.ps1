@@ -13,6 +13,11 @@ if (-not (Test-Path "demo\case_shop_theft")) {
     Write-Host "Generating synthetic demo case ..."
     & $py demo\make_demo.py
 }
-Write-Host "TraceSure running at http://127.0.0.1:8000  (Ctrl+C to stop)"
-Start-Process "http://127.0.0.1:8000"
-& $py -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# use the first free port (8000 is often taken by other local servers)
+$port = 8000
+foreach ($p in 8000, 8080, 8090, 8765) {
+    if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) { $port = $p; break }
+}
+Write-Host "TraceSure running at http://127.0.0.1:$port  (Ctrl+C to stop)"
+Start-Process "http://127.0.0.1:$port"
+& $py -m uvicorn app.main:app --host 127.0.0.1 --port $port
