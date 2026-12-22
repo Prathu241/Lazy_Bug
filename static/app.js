@@ -14,7 +14,7 @@ const I18N = {
   en: {
     tagline: "AI proposes · rules verify · a human decides", verifyReport: "Verify a report", findings: "Findings", ledger: "Evidence ledger",
     lineage: "Lineage", documents: "Documents", audit: "Audit log", files: "Evidence files", docs: "Documents", critical: "Critical",
-    major: "Major", minor: "Minor", completeness: "Completeness", time: "Processing time", report: "Generate verification report",
+    major: "Major", minor: "Minor", completeness: "Completeness", time: "Processing time", report: "Verification report", seal: "Create Court-Ready Seal",
     explain: "Explanation", fix: "What to do", sources: "Sources compared", accept: "Accept", fixed: "Mark fixed", dismiss: "Dismiss",
     reopen: "Reopen", aiExplain: "Explain with local AI", confirm: "Confirm link", reject: "Reject link", draft: "§63 draft",
     disclaimer: "TraceSure checks that records are consistent. It does not declare evidence authentic, tampered or admissible.",
@@ -22,7 +22,7 @@ const I18N = {
   hi: {
     tagline: "AI सुझाव देता है · नियम जाँचते हैं · निर्णय मनुष्य लेता है", verifyReport: "रिपोर्ट सत्यापित करें", findings: "निष्कर्ष",
     ledger: "साक्ष्य सूची", lineage: "वंशावली", documents: "दस्तावेज़", audit: "ऑडिट लॉग", files: "साक्ष्य फ़ाइलें", docs: "दस्तावेज़",
-    critical: "गंभीर", major: "मुख्य", minor: "मामूली", completeness: "पूर्णता", time: "प्रसंस्करण समय", report: "सत्यापन रिपोर्ट बनाएँ",
+    critical: "गंभीर", major: "मुख्य", minor: "मामूली", completeness: "पूर्णता", time: "प्रसंस्करण समय", report: "सत्यापन रिपोर्ट", seal: "कोर्ट-रेडी सील बनाएँ",
     explain: "व्याख्या", fix: "क्या करें", sources: "तुलना किए गए स्रोत", accept: "स्वीकार", fixed: "सुधारा गया", dismiss: "अस्वीकार",
     reopen: "फिर खोलें", aiExplain: "स्थानीय AI से समझाएँ", confirm: "लिंक की पुष्टि", reject: "लिंक अस्वीकार", draft: "§63 मसौदा",
     disclaimer: "TraceSure केवल रिकॉर्ड की संगति जाँचता है। यह साक्ष्य को प्रामाणिक, छेड़छाड़युक्त या स्वीकार्य घोषित नहीं करता।",
@@ -153,7 +153,7 @@ function renderCase() {
   $("#app").innerHTML = `
   <div class="casehead">
     <div><h2>${esc(c.name)}</h2><div class="sub">Case ${c.id} · ruleset ${esc(info.ruleset)} · audit chain ${D.audit.valid ? `<span class="chip ok">intact · ${D.audit.count} events</span>` : `<span class="chip bad">BROKEN</span>`} · ${open} open</div></div>
-    <div class="actions" style="margin:0"><button class="gold" id="repBtn">${t("report")}</button></div>
+    <div class="actions" style="margin:0"><button class="light" id="repBtn">${t("report")}</button><button class="gold" id="sealBtn">🔏 ${t("seal")}</button></div>
   </div>
   <div class="stats">
     <div class="stat"><div class="v">${info.files}</div><div class="l">${t("files")}</div></div>
@@ -169,6 +169,15 @@ function renderCase() {
   <p class="note">${t("disclaimer")}</p>`;
   document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; renderCase(); }));
   $("#repBtn").onclick = genReport;
+  $("#sealBtn").onclick = genSeal;
+  if (D.seals?.length) {
+    const s = D.seals[0];
+    $(".casehead").insertAdjacentHTML("afterend", `<div class="panel" style="background:#fbf6ec;border-color:#e8d5ab">
+      🔏 <b>${s.id}</b> · <span class="chip ${s.status === "CLEAN" ? "ok" : "sug"}">${esc(s.status)}</span> · sealed ${esc(s.created)}
+      · manifest <span class="mono">${s.manifest_sha256.slice(0, 16)}…</span>
+      <div class="actions"><button class="small" onclick="location.href='/api/seals/${s.id}.zip'">Download seal bundle (.zip)</button>
+      <button class="small light" onclick="window.open('/seal_verify.html?seal=${s.id}','_blank')">Open verifier</button></div></div>`);
+  }
   ({ findings: tabFindings, ledger: tabLedger, lineage: tabLineage, documents: tabDocs, audit: tabAudit })[S.tab]();
 }
 
@@ -184,6 +193,22 @@ async function genReport(e) {
     const r = await post(`/api/cases/${S.cid}/report`);
     window.open(`/api/reports/${r.id}.pdf`, "_blank");
     toast(`Report ${r.id} issued · SHA-256 ${r.sha256.slice(0, 16)}…`);
+    await reload();
+  } catch (err) { toast(err.message); e.target.disabled = false; }
+}
+
+async function genSeal(e) {
+  const open = S.data.findings.filter((f) => f.status === "open").length;
+  if (open && !e.target.dataset.confirm) {
+    e.target.dataset.confirm = "1";
+    e.target.textContent = `${open} findings still open: click again to seal anyway`;
+    return;
+  }
+  e.target.disabled = true;
+  e.target.innerHTML = `<span class="spinner"></span> Sealing…`;
+  try {
+    const r = await post(`/api/cases/${S.cid}/seal`);
+    toast(`${r.id} created · ${r.status}`);
     await reload();
   } catch (err) { toast(err.message); e.target.disabled = false; }
 }

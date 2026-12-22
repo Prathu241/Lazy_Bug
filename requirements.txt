@@ -10,3 +10,4 @@ reportlab
 qrcode
 rapidocr-onnxruntime
 requests
+cryptography

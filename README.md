@@ -56,6 +56,23 @@ no false alarms, in about 10 seconds on a laptop:
 - **Hash-chained audit log**: editing any past event breaks the chain.
 - **Lineage graph**: originals → submitted files → certificates, with conflicts in red.
 
+## Court-Ready Seal
+
+Click **Create Court-Ready Seal** on a case. TraceSure signs a manifest (every exhibit's hashes, certificate
+data, lineage, findings with review status, audit-chain head) with an **Ed25519** key and produces a ZIP:
+
+| File | Purpose |
+|---|---|
+| `seal.json` | the exact signed manifest text, signature and public key |
+| `verify.html` | stand-alone offline verifier: checks the signature and recomputes each evidence file's SHA-256 in the browser (WebCrypto) |
+| `seal_certificate.pdf` | one-page summary with QR code (seal ID, manifest hash, key fingerprint) |
+| `verification_report.pdf` | full findings report |
+| `public_key.pem`, `README.txt` | key and instructions |
+
+Anyone (prosecutor, defence, court) can verify without trusting TraceSure: an edited manifest fails the
+signature; an evidence file with even one changed byte shows as "altered". The prototype key in
+`data/keys/` is a demo key; a real deployment would use the issuing lab's key, published by fingerprint.
+
 ## Layout
 
 ```

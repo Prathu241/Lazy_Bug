@@ -13,7 +13,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, audit, db, explain, pipeline, report
+import zipfile
+
+from . import ai, audit, db, explain, pipeline, report, seal
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo" / "case_shop_theft"
@@ -82,6 +84,7 @@ def get_case(cid: str):
             "links": db.select("links", "case_id=?", (cid,)),
             "findings": db.select("findings", "case_id=?", (cid,)),
             "reports": db.select("reports", "case_id=?", (cid,), "created desc"),
+            "seals": db.select("seals", "case_id=?", (cid,), "created desc"),
             "audit": audit.verify(cid)}
 
 
@@ -163,6 +166,35 @@ def draft(cid: str, file_id: str):
         raise HTTPException(404)
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="S63_draft_{file_id}.pdf"'})
+
+
+@app.post("/api/cases/{cid}/seal")
+def make_seal(cid: str, request: Request):
+    _case(cid)
+    return seal.build_seal(cid, str(request.base_url).rstrip("/"))
+
+
+@app.get("/api/seals/{sid}.zip")
+def get_seal_zip(sid: str):
+    s = db.one("seals", "id=?", (sid,))
+    if not s:
+        raise HTTPException(404)
+    return FileResponse(s["path"], media_type="application/zip", filename=f"{sid}.zip")
+
+
+@app.get("/api/seals/{sid}/seal.json")
+def get_seal_json(sid: str):
+    s = db.one("seals", "id=?", (sid,))
+    if not s:
+        raise HTTPException(404)
+    with zipfile.ZipFile(s["path"]) as z:
+        return Response(z.read("seal.json"), media_type="application/json")
+
+
+@app.get("/api/seal-key")
+def seal_key():
+    k = seal.public_info()
+    return {"fingerprint": k["fingerprint"], "issuer": k["issuer"], "public_key": k["public_key"]}
 
 
 @app.get("/api/cases/{cid}/audit")

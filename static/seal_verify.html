@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TraceSure seal verifier</title>
+<style>
+:root{--navy:#0f2342;--gold:#b8862b;--teal:#1f6f6b;--red:#a23b2a;--ink:#1d2433;--muted:#5b6475;--line:#dde2ea;--soft:#f3f5f9}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--ink);background:#f7f8fb;font-size:14px}
+header{background:var(--navy);color:#fff;padding:14px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header b{letter-spacing:.12em} header small{color:#e3b75a}
+main{max-width:1100px;margin:0 auto;padding:18px 16px 60px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+h2{margin:0 0 8px;color:var(--navy);font-size:18px}
+.drop{border:2px dashed #b9c1ce;border-radius:10px;padding:22px;text-align:center;background:var(--soft);cursor:pointer}
+.drop.on{border-color:var(--gold);background:#fbf6ec}
+.res{padding:12px 14px;border-radius:8px;margin-top:10px;font-size:14.5px}
+.ok{background:#dcefed;color:#124a47}.bad{background:#f8e1dc;color:#7a2618}.warn{background:#f6ead2;color:#6b4b10}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{background:var(--navy);color:#fff;text-align:left;padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
+.mono{font-family:Consolas,monospace;font-size:11.5px;word-break:break-all}
+.chip{display:inline-block;font-size:11px;font-weight:700;padding:1px 8px;border-radius:10px;background:var(--soft);color:var(--muted)}
+.chip.ok{background:#dcefed;color:var(--teal)}.chip.bad{background:#f8e1dc;color:var(--red)}.chip.warn{background:#f6ead2;color:#7a5615}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:10px 0}
+.stat{background:var(--soft);border-radius:8px;padding:8px 12px}.stat .v{font-size:20px;font-weight:700;color:var(--navy)}.stat .l{font-size:12px;color:var(--muted)}
+.scroll{overflow-x:auto}
+.muted{color:var(--muted)}
+</style>
+</head>
+<body>
+<header><b>TRACESURE</b><span>Court-Ready Seal verifier</span><small>works offline · nothing is uploaded</small></header>
+<main>
+  <div class="panel">
+    <h2>Step 1 · Load the seal</h2>
+    <div class="drop" id="sealDrop">Drop <b>seal.json</b> here, or click to choose it<input type="file" id="sealFile" accept=".json" hidden></div>
+    <div id="sealRes"></div>
+  </div>
+  <div class="panel" id="manifestPanel" hidden></div>
+  <div class="panel" id="filePanel" hidden>
+    <h2>Step 2 · Check evidence files</h2>
+    <p class="muted">Drop the evidence files you received. Each file's SHA-256 is computed <b>on this computer</b> and compared with the signed manifest.</p>
+    <div class="drop" id="evDrop">Drop evidence files here, or click to choose<input type="file" id="evFile" multiple hidden></div>
+    <div id="evRes"></div>
+  </div>
+  <p class="muted" style="font-size:12px">This verifier checks that the files and records match what was sealed. It does not declare evidence authentic, tampered or legally admissible.</p>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "—").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+let M = null, checked = {};
+
+function dropZone(zone, input, handler) {
+  zone.onclick = () => input.click();
+  input.onchange = () => handler([...input.files]);
+  zone.ondragover = (e) => { e.preventDefault(); zone.classList.add("on"); };
+  zone.ondragleave = () => zone.classList.remove("on");
+  zone.ondrop = (e) => { e.preventDefault(); zone.classList.remove("on"); handler([...e.dataTransfer.files]); };
+}
+
+async function verifySeal(doc) {
+  const data = new TextEncoder().encode(doc.manifest_json);
+  const manifestSha = hex(await crypto.subtle.digest("SHA-256", data));
+  const keyFp = hex(await crypto.subtle.digest("SHA-256", b64(doc.public_key))).slice(0, 32);
+  let sig = "unsupported";
+  try {
+    const key = await crypto.subtle.importKey("raw", b64(doc.public_key), { name: "Ed25519" }, false, ["verify"]);
+    sig = (await crypto.subtle.verify({ name: "Ed25519" }, key, b64(doc.signature), data)) ? "valid" : "invalid";
+  } catch (e) { sig = "unsupported"; }
+  return { manifestSha, keyFp, sig };
+}
+
+async function loadSeal(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch (e) { $("#sealRes").innerHTML = `<div class="res bad">Not a valid seal file.</div>`; return; }
+  if (!doc.manifest_json || !doc.signature) { $("#sealRes").innerHTML = `<div class="res bad">This JSON is not a TraceSure seal.</div>`; return; }
+  const v = await verifySeal(doc);
+  M = JSON.parse(doc.manifest_json);
+  checked = {};
+  const msg = v.sig === "valid"
+    ? `<div class="res ok">✔ <b>Signature valid.</b> The manifest has not been changed since it was sealed.</div>`
+    : v.sig === "invalid"
+      ? `<div class="res bad">✘ <b>Signature INVALID.</b> The manifest was altered after sealing, or the signature does not belong to this key. Do not rely on it.</div>`
+      : `<div class="res warn">⚠ This browser cannot check Ed25519 signatures. Use a current Chrome, Edge, Firefox or Safari. File hash checks below still work.</div>`;
+  $("#sealRes").innerHTML = msg + `<p class="muted" style="margin:8px 0 0">Key fingerprint <span class="mono">${v.keyFp}</span>, which must match the fingerprint published by the issuing lab.<br>Manifest SHA-256 <span class="mono">${v.manifestSha}</span></p>`;
+  renderManifest();
+  $("#filePanel").hidden = v.sig === "invalid";
+}
+
+function renderManifest() {
+  const s = M.summary;
+  const stCls = M.status === "CLEAN" ? "ok" : "warn";
+  $("#manifestPanel").hidden = false;
+  $("#manifestPanel").innerHTML = `<h2>${esc(M.seal_id)} <span class="chip ${stCls}">${esc(M.status)}</span></h2>
+    <div>Case <b>${esc(M.case.name)}</b> · sealed ${esc(M.sealed_at)} UTC · ruleset ${esc(M.case.ruleset)}</div>
+    <div class="muted">${esc(M.issuer)}</div>
+    <div class="grid"><div class="stat"><div class="v">${s.exhibits}</div><div class="l">exhibits</div></div>
+      <div class="stat"><div class="v">${s.findings}</div><div class="l">findings recorded</div></div>
+      <div class="stat"><div class="v">${s.open_or_accepted}</div><div class="l">open / accepted</div></div>
+      <div class="stat"><div class="v">${s.completeness}%</div><div class="l">completeness</div></div>
+      <div class="stat"><div class="v">${M.audit.chain_intact ? "intact" : "BROKEN"}</div><div class="l">audit chain (${M.audit.events} events)</div></div></div>
+    <div class="scroll"><table><tr><th>Exhibit / file</th><th>Sealed SHA-256</th><th>Certificate</th><th>Lineage</th><th>Issues</th><th>Your file</th></tr>
+    ${M.exhibits.map((e, i) => {
+      const c = e.certificate, d = e.derived_from, ck = checked[i];
+      return `<tr><td><b>${esc(e.file_name)}</b><br><span class="muted">${e.exhibit ? "Exhibit " + esc(e.exhibit) + " · " : ""}${esc(e.role)} · ${e.size.toLocaleString()} bytes</span></td>
+        <td class="mono">${e.sha256}</td>
+        <td>${c ? `${c.matches_file ? '<span class="chip ok">matches file</span>' : '<span class="chip bad">mismatch recorded</span>'}<br><span class="muted">${esc((c.algorithm || "?").toUpperCase())} · dated ${esc(c.certificate_date)}</span>` : '<span class="muted">none</span>'}</td>
+        <td>${d ? `from ${esc(d.file_name)}<br><span class="muted">tier ${d.tier} · ${esc(d.status)}${d.similarity ? " · " + Math.round(d.similarity * 100) + "%" : ""}</span>` : '<span class="muted">original</span>'}</td>
+        <td>${e.issues.length ? e.issues.map((x) => `<span class="chip ${x.severity === "Critical" ? "bad" : "warn"}">${x.rule}</span> ${esc(x.review)}`).join("<br>") : '<span class="chip ok">none</span>'}</td>
+        <td>${ck ? (ck.ok ? '<span class="chip ok">✔ verified</span>' : '<span class="chip bad">✘ altered</span>') : '<span class="muted">not checked</span>'}</td></tr>`;
+    }).join("")}</table></div>
+    <p class="muted" style="font-size:12px">${esc(M.disclaimer)}</p>`;
+}
+
+async function checkFiles(files) {
+  const out = [];
+  for (const f of files) {
+    $("#evRes").innerHTML = `<div class="res warn">Hashing ${esc(f.name)} (${(f.size / 1048576).toFixed(1)} MB)…</div>` + out.join("");
+    const sha = hex(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
+    const i = M.exhibits.findIndex((e) => e.sha256 === sha);
+    if (i >= 0) {
+      const e = M.exhibits[i];
+      checked[i] = { ok: true };
+      const rename = e.file_name !== f.name ? ` (received as <b>${esc(f.name)}</b>)` : "";
+      out.push(`<div class="res ok">✔ <b>${esc(e.file_name)}</b>${rename} is exactly the sealed file${e.exhibit ? ", Exhibit " + esc(e.exhibit) : ""}.<br><span class="mono">${sha}</span></div>`);
+    } else {
+      const j = M.exhibits.findIndex((e) => e.file_name === f.name);
+      if (j >= 0) {
+        checked[j] = { ok: false };
+        out.push(`<div class="res bad">✘ <b>${esc(f.name)}</b> has the same name as a sealed exhibit, but its contents are <b>different</b>. It is not the file that was sealed.<br>Sealed <span class="mono">${M.exhibits[j].sha256}</span><br>Yours&nbsp; <span class="mono">${sha}</span></div>`);
+      } else {
+        out.push(`<div class="res warn">⚠ <b>${esc(f.name)}</b> is not part of this seal.<br><span class="mono">${sha}</span></div>`);
+      }
+    }
+  }
+  $("#evRes").innerHTML = out.join("");
+  renderManifest();
+}
+
+dropZone($("#sealDrop"), $("#sealFile"), async (fs) => fs[0] && loadSeal(await fs[0].text()));
+dropZone($("#evDrop"), $("#evFile"), (fs) => M && checkFiles(fs));
+if (!window.crypto || !crypto.subtle) $("#sealRes").innerHTML = `<div class="res bad">This page needs a modern browser opened from a file or https address.</div>`;
+// When served by the TraceSure app: ?seal=SEAL-XXXX loads that seal automatically
+const q = new URLSearchParams(location.search).get("seal");
+if (q && location.protocol.startsWith("http")) fetch(`/api/seals/${encodeURIComponent(q)}/seal.json`).then((r) => r.ok ? r.text() : null).then((t) => t && loadSeal(t));
+</script>
+</body>
+</html>
