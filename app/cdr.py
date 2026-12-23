@@ -185,8 +185,75 @@ def subscriber_profile(calls: list[dict]) -> dict | None:
     for d0, d1 in zip(days, days[1:]):
         if (d1 - d0).days > 3:
             gaps.append({"from": d0.isoformat(), "to": d1.isoformat(), "days": (d1 - d0).days - 1})
-    return {"number": num, "period": [fmt(t0), fmt(t1)], "calls": len(calls), "types": dict(types.most_common()),
+    # contacts that are not phone numbers are SMS senders (banks, wallets, services, operator)
+    senders = Counter(c["b_party"] for c in calls if c.get("b_party") and not re.fullmatch(r"\+?\d{6,}", c["b_party"]))
+    for k in senders:
+        contacts.pop(k, None)
+    # handset + SIM pairs: a new IMEI or a new IMSI is a device change or SIM swap
+    pairs = defaultdict(lambda: {"calls": 0, "first": None, "last": None})
+    for c in calls:
+        k = (digits(c.get("imei"))[:15] or "?", digits(c.get("imsi")) or "?")
+        v = pairs[k]
+        v["calls"] += 1
+        v["first"] = min(filter(None, [v["first"], c["t"]]))
+        v["last"] = max(filter(None, [v["last"], c["t"]]))
+    devices = sorted(({"imei": k[0], "imsi": k[1], "calls": v["calls"], "first": fmt(v["first"]), "last": fmt(v["last"])}
+                      for k, v in pairs.items()), key=lambda x: x["first"])
+    changes = []
+    prev = None
+    for c in sorted(calls, key=lambda c: c["t"]):
+        k = (digits(c.get("imei"))[:15], digits(c.get("imsi")))
+        if prev and k != prev[0] and all(k) and all(prev[0]):
+            what = " and ".join(x for x, a, b in (("handset (IMEI)", k[0], prev[0][0]), ("SIM (IMSI)", k[1], prev[0][1])) if a != b)
+            changes.append({"time": c["t"].strftime("%Y-%m-%d %H:%M:%S"), "what": what, "from_imei": prev[0][0], "to_imei": k[0],
+                            "from_imsi": prev[0][1], "to_imsi": k[1], "row": c.get("row"), "last_before": prev[1].strftime("%Y-%m-%d %H:%M:%S")})
+        prev = (k, c["t"])
+    # places: group cell positions to about 1 km and show where the phone was, and when
+    places = defaultdict(lambda: {"calls": 0, "first": None, "last": None, "days": set(), "cells": set()})
+    for c in calls:
+        try:
+            la, lo = float(c.get("lat")), float(c.get("lon"))
+        except (TypeError, ValueError):
+            continue
+        v = places[(round(la, 2), round(lo, 2))]
+        v["calls"] += 1
+        v["days"].add(c["t"].date())
+        if c.get("cell_id"):
+            v["cells"].add(c["cell_id"])
+        v["first"] = min(filter(None, [v["first"], c["t"]]))
+        v["last"] = max(filter(None, [v["last"], c["t"]]))
+    top_places = [{"lat": k[0], "lon": k[1], "calls": v["calls"], "days": len(v["days"]), "cells": len(v["cells"]),
+                   "first": fmt(v["first"]), "last": fmt(v["last"])}
+                  for k, v in sorted(places.items(), key=lambda kv: -kv[1]["calls"])[:10]]
+    # stays: consecutive days in the same roaming circle, i.e. movement between states
+    stays = []
+    for c in sorted(calls, key=lambda c: c["t"]):
+        r = c.get("roam") or "?"
+        if stays and stays[-1]["circle"] == r:
+            stays[-1]["to"], stays[-1]["calls"] = c["t"].strftime("%Y-%m-%d %H:%M"), stays[-1]["calls"] + 1
+        else:
+            stays.append({"circle": r, "from": c["t"].strftime("%Y-%m-%d %H:%M"), "to": c["t"].strftime("%Y-%m-%d %H:%M"), "calls": 1})
+    stays = [x for x in stays if x["calls"] >= 3] or stays
+    merged = []
+    for x in stays:
+        if merged and merged[-1]["circle"] == x["circle"]:
+            merged[-1]["to"], merged[-1]["calls"] = x["to"], merged[-1]["calls"] + x["calls"]
+        else:
+            merged.append(dict(x))
+    ops = Counter(c.get("operator") for c in calls if c.get("operator") and c.get("b_party") not in senders)
+    daily = Counter(c["t"].date().isoformat() for c in calls)
+    fwd = Counter(c["fwd"] for c in calls if c.get("fwd"))
+    ips = Counter(c["ip"] for c in calls if c.get("ip"))
+    zero = sum(1 for c in calls if _dur(c.get("duration")) == 0 and "SM" not in (c.get("type") or "").upper()
+               and "SMS" not in (c.get("service") or "").upper())
+    extra = {"sms_senders": [{"sender": k, "count": v} for k, v in senders.most_common(15)],
+             "devices": devices, "device_changes": changes[:20], "places": top_places, "movement": merged[:30],
+             "contact_operators": [{"operator": k, "calls": v} for k, v in ops.most_common(10)],
+             "busiest_days": [{"date": k, "calls": v} for k, v in daily.most_common(7)],
+             "active_days": len(daily), "forwarded_to": [{"number": k, "calls": v} for k, v in fwd.most_common(10)],
+             "vowifi_ips": [{"ip": k, "calls": v} for k, v in ips.most_common(10)], "zero_duration_calls": zero}
+    return {**extra, "number": num, "period": [fmt(t0), fmt(t1)], "calls": len(calls), "types": dict(types.most_common()),
             "unique_contacts": len(contacts), "talk_minutes": round(sum(_dur(c.get("duration")) for c in calls) / 60),
             "top_by_calls": rank("calls"), "top_by_duration": rank("secs"),
-            "night_contacts": [x for x in rank("night") if x["night"]][:5],
+            "night_contacts": [x for x in rank("night") if x["night"]][:8],
             "handsets": handsets, "top_cells": top_cells, "hours": hours, "silent_gaps": gaps[:10]}

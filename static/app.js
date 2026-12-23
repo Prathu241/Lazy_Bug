@@ -984,6 +984,7 @@ function cdrTarget(t) {
       `<tr><td class="mono">${esc(c.cell)}</td><td>${c.calls}</td><td class="sub">${c.lat ? esc(c.lat + ", " + c.lon) : "—"}</td><td class="sub">${esc(c.first)} – ${esc(c.last)}</td></tr>`).join("")}</table></div></div>
     <div style="margin-top:8px"><b>Calls by hour of day</b> <span class="sub">(red = 23:00–05:00)</span><div style="display:flex;gap:2px;height:76px;margin-top:4px">${bars}</div></div>
     ${t.night_contacts.length ? `<div style="margin-top:6px"><b>Night contacts (23:00–05:00):</b> ${t.night_contacts.map((n) => `<span class="mono">${esc(n.number)}</span> (${n.night})`).join(", ")}</div>` : ""}
+    ${cdrMore(t)}
     ${t.silent_gaps.length ? `<div class="sub" style="margin-top:4px"><b>No activity for more than 3 days:</b> ${t.silent_gaps.map((g) => `${esc(g.from)} → ${esc(g.to)} (${g.days} d)`).join("; ")}</div>` : ""}`;
 }
 
@@ -1011,4 +1012,27 @@ function bankPanel(o, prov) {
     ${b.cash.near_pan_limit.length ? `<div style="margin-top:8px"><b>Cash deposits just under ₹50,000</b><table class="t">${b.cash.near_pan_limit.map(row).join("")}</table></div>` : ""}
     ${b.phones.length ? `<div style="margin-top:8px"><b>Phone numbers in narrations</b> ${b.phones.map((p) => `<span class="chip ${p.in_cdr ? "bad" : "sug"}">${esc(p.number)} ×${p.count}${p.in_cdr ? " · in call records" : ""}</span>`).join(" ")}</div>` : ""}
     <div class="sub" style="margin-top:6px">Leads for an investigator, not conclusions. Every item gives its statement row.</div>${prov(o)}</div>`;
+}
+
+
+function cdrMore(t) {
+  if (!t.devices) return "";
+  const T = (head, rows) => `<table class="t"><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr>${rows.join("")}</table>`;
+  const maps = (la, lo) => `<span class="mono">${la}, ${lo}</span>`;  // offline tool: no map service is called
+  return `
+    <div class="grid3" style="margin-top:8px"><div><b>Handset + SIM pairs</b> ${t.device_changes.length ? `<span class="chip bad">${t.device_changes.length} change(s)</span>` : ""}
+      ${T(["IMEI", "IMSI", "Calls", "First – last"], t.devices.map((d) => `<tr><td class="mono">${esc(d.imei)}</td><td class="mono">${esc(d.imsi)}</td><td>${d.calls}</td><td class="sub">${esc(d.first)} – ${esc(d.last)}</td></tr>`))}
+      ${t.device_changes.map((c) => `<div class="sub">⚠ ${esc(c.time)}: changed ${esc(c.what)} (last old use ${esc(c.last_before)}, CDR row ${c.row})</div>`).join("")}</div>
+    <div><b>Where the phone was</b> <span class="sub">(cell positions grouped to ~1 km)</span>
+      ${T(["Location", "Calls", "Days", "Cells", "First – last"], t.places.map((p) => `<tr><td>${maps(p.lat, p.lon)}</td><td>${p.calls}</td><td>${p.days}</td><td>${p.cells}</td><td class="sub">${esc(p.first)} – ${esc(p.last)}</td></tr>`))}</div></div>
+    <div class="grid3" style="margin-top:8px"><div><b>Movement between circles (roaming network)</b>
+      ${T(["Circle", "From", "To", "Calls"], t.movement.map((m) => `<tr><td>${esc(m.circle)}</td><td>${esc(m.from)}</td><td>${esc(m.to)}</td><td>${m.calls}</td></tr>`))}</div>
+    <div><b>SMS senders</b> <span class="sub">(banks, wallets and services the number deals with)</span>
+      ${T(["Sender", "Messages"], t.sms_senders.map((x) => `<tr><td class="mono">${esc(x.sender)}</td><td>${x.count}</td></tr>`))}</div></div>
+    <div class="grid3" style="margin-top:8px"><div><b>Contacts' operators</b>
+      ${T(["Operator / circle", "Calls"], t.contact_operators.map((x) => `<tr><td>${esc(x.operator)}</td><td>${x.calls}</td></tr>`))}</div>
+    <div><b>Busiest days</b> <span class="sub">(active on ${t.active_days} days · ${t.zero_duration_calls} unanswered/zero-second calls)</span>
+      ${T(["Date", "Records"], t.busiest_days.map((x) => `<tr><td>${esc(x.date)}</td><td>${x.calls}</td></tr>`))}
+      ${t.forwarded_to.length ? `<div style="margin-top:6px"><b>Calls forwarded to:</b> ${t.forwarded_to.map((x) => `<span class="mono">${esc(x.number)}</span> (${x.calls})`).join(", ")}</div>` : `<div class="sub" style="margin-top:6px">No call forwarding in this record.</div>`}
+      ${t.vowifi_ips.length ? `<div style="margin-top:6px"><b>Wi-Fi calling IPs:</b> ${t.vowifi_ips.map((x) => `<span class="mono">${esc(x.ip)}</span> (${x.calls})`).join(", ")} <span class="sub">(ask the ISP who held the IP at that time)</span></div>` : ""}</div></div>`;
 }

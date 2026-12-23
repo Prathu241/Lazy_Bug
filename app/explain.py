@@ -200,6 +200,17 @@ TEMPLATES = {
         title_hi=f"फ़ोन नंबर {v['number']} बैंक विवरण और कॉल रिकॉर्ड दोनों में है",
         explanation_hi=f"{v['number']} {v['doc']} के {v['count']} लेनदेन विवरण में लिखा है (अक्सर UPI id के रूप में), और यही नंबर कॉल रिकॉर्ड में भी है।",
         fix_hi="इस नंबर के ग्राहक विवरण और UPI id का KYC बैंक या भुगतान ऐप से प्राप्त करें।"),
+    "P1": lambda v: dict(
+        title=f"{v['number']} changed {v['what']} on {v['time'][:10]}",
+        explanation=f"Until {v['last_before']} the number was used with IMEI {v['from_imei']} / IMSI {v['from_imsi']}; from "
+                    f"{v['time']} with IMEI {v['to_imei']} / IMSI {v['to_imsi']} (CDR row {v['row']}). A new handset or SIM can be "
+                    "routine, or can mark an attempt to change identity around the offence. This is a lead, not a conclusion.",
+        fix="Seize or trace both handsets, ask the operator for the SIM issue record (CAF and date) and check whether the "
+            "old IMEI appears with any other number.",
+        title_hi=f"{v['number']} ने {v['time'][:10]} को हैंडसेट/सिम बदला",
+        explanation_hi=f"{v['last_before']} तक नंबर IMEI {v['from_imei']} / IMSI {v['from_imsi']} के साथ था; {v['time']} से "
+                       f"IMEI {v['to_imei']} / IMSI {v['to_imsi']} के साथ। यह सामान्य हो सकता है या पहचान बदलने का प्रयास। यह केवल सुराग है।",
+        fix_hi="दोनों हैंडसेट ज़ब्त/ट्रेस करें, ऑपरेटर से सिम जारी होने का रिकॉर्ड (CAF) लें और पुराने IMEI को अन्य नंबरों के साथ जाँचें।"),
 }
 
 

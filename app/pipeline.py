@@ -119,6 +119,12 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
         cdr_doc = next((d for d in docs if d["id"] == cdr_rows[0]["doc_id"]), None)
         ai_out.append(("cdr_analysis", None, cdr_doc["sha256"] if cdr_doc else None, [],
                        {"window": ca.get("window_basis", "video evidence span +/- 30 min"), "imei_match": "first 14 digits"}, ca))
+        tg = ca.get("target") or {}
+        recs_by_row = {r["sources"].get("start", {}).get("row"): r for r in cdr_rows}
+        for ch in tg.get("device_changes", [])[:5]:
+            rec = recs_by_row.get(ch["row"])
+            refs = [eng.ref_rec(rec, f, f"CDR row {ch['row']}") for f in ("imei", "imsi", "start") if rec and rec["data"].get(f)]
+            eng.find("P1", {"number": tg["number"], **ch}, refs)
         for dl in ca.get("device_links", []):
             if dl.get("file_id"):
                 links.append({"id": uuid.uuid4().hex[:12], "case_id": case_id, "a_type": "record", "a_id": dl["record_id"],

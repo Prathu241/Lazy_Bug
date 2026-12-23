@@ -307,7 +307,7 @@ def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
     cols = list(df.columns)
     n = norm(" ".join(cols))
     rownum = df.index.tolist()
-    table = {"headers": cols, "rows": df.values.tolist()[:2000], "row_numbers": rownum[:2000]}
+    table = {"headers": cols, "rows": df.values.tolist()[:20000], "row_numbers": rownum[:20000]}
     records = []
 
     def rec(kind, i, mapping):
@@ -378,7 +378,11 @@ def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
              "type": _col(cols, "call", "type") or _col(cols, "type"), "imei": _col(cols, "imei"),
              "cell_id": cell_c, "tower": _col(cols, "tower", "address") or _col(cols, "address") or _col(cols, "site"),
              "lat": _col(cols, "lat", exclude=("long",)), "lon": _col(cols, "lon", exclude=("lat",)),
-             "service": _col(cols, "service")}
+             "service": _col(cols, "service"), "imsi": _col(cols, "imsi"),
+             "operator": _col(cols, "tsp") or _col(cols, "lsa") or _col(cols, "operator"),
+             "roam": _col(cols, "roam"), "fwd": _col(cols, "fow") or _col(cols, "forward"),
+             "last_cell": _col(cols, "last", "cgi", exclude=("lat", "long")),
+             "ip": _col(cols, "first", "ip") or _col(cols, "ue", "ip") or _col(cols, "ip", exclude=("ship",))}
         for i in range(len(df)):
             rec("cdr_row", i, m)
             d, src = records[-1]["data"], records[-1]["sources"]
@@ -389,8 +393,8 @@ def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
                 mm = re.match(r"\s*(-?\d+\.\d+)\s*[/,]\s*(-?\d+\.\d+)", str(df.iloc[i][ll_c]))
                 if mm:
                     d["lat"], d["lon"] = mm.group(1), mm.group(2)
-            for f in ("b_party", "imei", "cell_id", "tower"):
-                if d.get(f) in ("-", "NA", "N/A"):
+            for f in ("b_party", "imei", "cell_id", "tower", "imsi", "fwd", "last_cell", "operator", "roam", "ip"):
+                if d.get(f) in ("-", "--", "---", "NA", "N/A"):
                     d[f] = None
             if d.get("b_party"):
                 d["b_party"] = re.sub(r"\.0$", "", d["b_party"])
