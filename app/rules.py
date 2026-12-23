@@ -287,7 +287,14 @@ class Engine:
             ex = d.get("exhibit") or "?"
             f = self.file(d.get("file_name"))
             if not f:
-                self.find("C0", {"file": d.get("file_name"), "exhibit": ex}, [self.ref_rec(r, "file_name", "§63 certificate")], exhibit=ex)
+                # Only raise C0 when the certificate actually names a file.  With no file name
+                # there is nothing missing from the package - the certificate itself is
+                # incomplete - and firing here produced a Critical finding reading "names a
+                # file that is not in the package: None", which sends a reviewer hunting for a
+                # file that was never named.  An unnamed file is a Part B gap, and C2 reports it.
+                if d.get("file_name"):
+                    self.find("C0", {"file": d["file_name"], "exhibit": ex},
+                              [self.ref_rec(r, "file_name", "§63 certificate")], exhibit=ex)
                 continue
             f["exhibit"] = ex
             self.link("record", r["id"], "file", f["id"], 2, "CERT-NAME", "documented")

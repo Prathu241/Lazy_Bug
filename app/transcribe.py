@@ -18,9 +18,16 @@ from pathlib import Path
 
 from .db_paths import ROOT
 
-SIZE = os.environ.get("TRACESURE_WHISPER", "base")
+# Default: Whisper small fine-tuned on Hindi (collabora/faster-whisper-small-hindi).
+# Generic Whisper is close to useless on Indian-language telephone audio - on a real Hindi call
+# the base model wrote the speech in Urdu script at 12% confidence, and generic small reached
+# only 0.3.  The Hindi fine-tune reads the same call at 0.89-0.95, covers 100 s of 102 instead
+# of 35, runs faster, and still transcribes English (it keeps code-switched words like "FIR"
+# and "transfer" in Latin script, as spoken).  Set TRACESURE_WHISPER to use another model.
+SIZE = os.environ.get("TRACESURE_WHISPER", "hindi-small")
 MODEL_DIR = ROOT / "models" / f"whisper-{SIZE}"
 _model = None
+_DEVICE = "cpu/int8"
 _lock = threading.RLock()
 
 
@@ -38,6 +45,51 @@ def download():
     snapshot_download(f"Systran/faster-whisper-{SIZE}", local_dir=str(MODEL_DIR))
 
 
+def device() -> tuple[str, str]:
+    """Use the GPU when there is one: ("cuda", "float16"), else ("cpu", "int8").
+
+    This was pinned to CPU int8, which on a machine with an NVIDIA card leaves the work on
+    the slowest hardware available - a 102 s call took 177 s on CPU.  float16 on the GPU is
+    also more accurate than int8, so the faster path is the better one.  Nothing leaves the
+    machine either way: the GPU is local hardware, so the offline guarantee is unchanged.
+    Set TRACESURE_DEVICE=cpu to force CPU.
+    """
+    want = os.environ.get("TRACESURE_DEVICE", "").strip().lower()
+    if want == "cpu":
+        return "cpu", "int8"
+    try:
+        _add_cuda_dlls()
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() > 0:
+            # int8_float16, not float16: the weights are halved, which is what lets a large
+            # model fit beside beam search on an 8 GB card.  At float16 a large-v2 model
+            # filled 7 GB of 8 and then stalled at 0% utilisation instead of failing cleanly.
+            return "cuda", "int8_float16"
+    except Exception:
+        pass
+    return "cpu", "int8"
+
+
+def _add_cuda_dlls():
+    """Put the pip-installed CUDA libraries on the DLL search path (Windows).
+
+    CTranslate2 needs cuBLAS and cuDNN at run time but does not ship them.  They arrive as
+    the nvidia-* wheels inside site-packages, which Windows does not search by default, so
+    without this the GPU is detected and then every call fails with
+    "Library cublas64_12.dll is not found".
+    """
+    if not hasattr(os, "add_dll_directory"):
+        return
+    try:
+        import nvidia
+        for sub in Path(nvidia.__file__).parent.iterdir():
+            bin_dir = sub / "bin"
+            if bin_dir.is_dir():
+                os.add_dll_directory(str(bin_dir))
+    except Exception:
+        pass
+
+
 def model():
     global _model
     with _lock:
@@ -46,7 +98,16 @@ def model():
             from faster_whisper import WhisperModel
             modelguard.verify_local(f"whisper-{SIZE}/model.bin")
             os.environ["HF_HUB_OFFLINE"] = "1"  # never reach out at run time
-            _model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8")
+            dev, ct = device()
+            try:
+                _model = WhisperModel(str(MODEL_DIR), device=dev, compute_type=ct)
+            except Exception:
+                # A GPU can be present but unusable (no cuDNN, VRAM already taken by another
+                # case running in parallel).  Falling back keeps the case processing instead
+                # of failing it; the model string below records which path actually ran.
+                dev, ct = "cpu", "int8"
+                _model = WhisperModel(str(MODEL_DIR), device=dev, compute_type=ct)
+            globals()["_DEVICE"] = f"{dev}/{ct}"
     return _model
 
 
@@ -150,5 +211,5 @@ def transcribe(path: str, start_ist: datetime | None = None) -> dict:
         out.append(row)
     mark_repeated_runs(out)
     return {"language": info.language, "language_prob": round(info.language_probability, 2),
-            "segments": out, "model": f"faster-whisper {SIZE} (int8, CPU)",
+            "segments": out, "model": f"faster-whisper {SIZE} ({_DEVICE})",
             "text": " ".join(r["text"] for r in out)}

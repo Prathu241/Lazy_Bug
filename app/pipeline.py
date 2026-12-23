@@ -248,7 +248,9 @@ def _run_case(name: str, src: Path, case_id: str) -> str:
     for fd in findings:
         db.insert("findings", fd)
     for kind, fid, isha, models, params, out in ai_out:
-        provenance.record(case_id, kind, fid, isha, models, params, out)
+        # Speech is the one step whose re-run is not bit-identical: see provenance.record.
+        provenance.record(case_id, kind, fid, isha, models, params, out,
+                          reproducible=(kind != "transcript"))
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("Critical", "Major", "Minor")}
     overall = round(sum(e["score"] for e in exhibits) / len(exhibits)) if exhibits else None  # no evidence files: not applicable
     info = {"timing": {k: round(v, 2) for k, v in timing.items()}, "counts": counts, "exhibits": exhibits,

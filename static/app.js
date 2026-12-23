@@ -813,7 +813,9 @@ async function tabAI() {
   for (const o of outs.filter((o) => o.kind === "carving")) html += carvePanel(o.data, prov(o));
   for (const o of outs.filter((o) => o.kind === "transcript")) {
     const t = o.data;
+    const notRepro = o.detail && o.detail.reproducible === false;
     html += `<div class="panel"><b>🗣 Transcript · ${esc(name(o.file_id))}</b> <span class="sub">· language ${esc(t.language)} (${Math.round(t.language_prob * 100)}%) · ${esc(t.model)}</span>
+      ${notRepro ? `<div class="panel" style="background:#fff6e5;margin:8px 0"><b>Not bit-reproducible.</b> <span class="sub">The decoder retries unclear audio by sampling, which is not seeded, so re-running this recording may give different wording. The hashes below fix what <i>this</i> run produced. Treat the wording as an aid to review, not a verbatim record, and listen to the audio before relying on a line.</span></div>` : ""}
       <table class="t" style="margin-top:6px"><tr><th>Video time</th><th>Wall clock</th><th>Text</th><th>Confidence</th></tr>
       ${t.segments.map((g) => `<tr><td>${g.start}–${g.end} s</td><td>${esc(g.wall || "—")}</td><td>${esc(g.text)}</td>
         <td><span class="chip ${g.low_confidence ? "sug" : "ok"}">${Math.round(g.conf * 100)}%${g.low_confidence ? " · check" : ""}</span></td></tr>`).join("")}</table>${prov(o)}</div>`;

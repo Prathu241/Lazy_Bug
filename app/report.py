@@ -38,11 +38,44 @@ try:  # a TTF font renders symbols such as → that the built-in PDF fonts lack
 except Exception:
     pass
 
+# Indic text needs its own font: Arial and the built-in PDF fonts have no Devanagari glyphs, so a
+# Hindi transcript printed in them comes out BLANK - the report kept the timestamps, the
+# confidences and the English words, and silently dropped every word the speakers actually said.
+# Nirmala UI ships with Windows and covers Devanagari; the first of these that loads wins.
+FONT_INDIC = None
+for _name, _path in (("Nirmala", "C:/Windows/Fonts/Nirmala.ttc"), ("Mangal", "C:/Windows/Fonts/mangal.ttf"),
+                     ("NotoDev", "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf")):
+    try:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        pdfmetrics.registerFont(TTFont(_name, _path))
+        FONT_INDIC = _name
+        break
+    except Exception:
+        continue
+
+
+def has_indic(s: str) -> bool:
+    """Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam."""
+    return any("\u0900" <= c <= "\u0d7f" for c in s or "")
+
 ss = getSampleStyleSheet()
 H1 = ParagraphStyle("h1", parent=ss["Title"], textColor=NAVY, fontSize=20, spaceAfter=4, fontName=FONT_B)
 H2 = ParagraphStyle("h2", parent=ss["Heading2"], textColor=NAVY, fontSize=13, spaceBefore=10, spaceAfter=4, fontName=FONT_B)
 B = ParagraphStyle("b", parent=ss["BodyText"], fontSize=9, leading=12, fontName=FONT)
 SM = ParagraphStyle("sm", parent=B, fontSize=7.5, leading=9.5, textColor=colors.HexColor("#444444"))
+SM_I = ParagraphStyle("smi", parent=SM, fontName=FONT_INDIC or FONT, fontSize=8.5, leading=12)
+
+
+def para(text: str, style=SM):
+    """A Paragraph that switches to the Indic font when the text needs it.
+
+    Transcripts are the one place a report carries text in the language actually spoken, so
+    the font has to follow the content rather than the document.  Mixed lines are common in
+    real calls ("ये वाली राजीव बाग वाले में दिल्ली की FIR थी") and Nirmala covers both scripts,
+    so the whole line can take one font.
+    """
+    return Paragraph(esc(text), SM_I if (FONT_INDIC and has_indic(text)) else style)
 
 
 def esc(s):
@@ -311,9 +344,15 @@ def _ai_sections(case_id, files, docs, links, recs, num) -> list:
         t = o["data"]
         el.append(Paragraph(f"<b>{esc(names.get(o['file_id'], o['file_id']))}</b> · language {esc(t['language'])} "
                             f"({t['language_prob']:.0%}) · {esc(t['model'])}", B))
+        if not (o.get("detail") or {}).get("reproducible", True):
+            el.append(Paragraph(
+                "Not bit-reproducible: the decoder retries unclear audio by sampling, which is not seeded, "
+                "so re-running this recording may yield different wording. The hashes below fix what this "
+                "run produced. Treat the wording as an aid to review, not as a verbatim record, and listen "
+                "to the audio before relying on any line.", SM))
         rows = [["Time", "Wall clock", "Text", "Conf."]]
         for sgm in t["segments"]:
-            rows.append([f"{sgm['start']}–{sgm['end']} s", sgm.get("wall", "—"), Paragraph(esc(sgm["text"]), SM),
+            rows.append([f"{sgm['start']}–{sgm['end']} s", sgm.get("wall", "—"), para(sgm["text"]),
                          f"{sgm['conf']:.0%}" + (" (low)" if sgm["low_confidence"] else "")])
         el.append(_table(rows, [24 * mm, 20 * mm, 118 * mm, 12 * mm]))
     cds = [o for o in outs if o["kind"] == "cdr_analysis"]

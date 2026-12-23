@@ -38,10 +38,21 @@ def model_hash(name: str) -> str | None:
 
 
 def record(case_id: str, kind: str, file_id: str | None, input_sha256: str | None, models: list[str],
-           params: dict, output, actor: str = "system") -> dict:
+           params: dict, output, actor: str = "system", reproducible: bool = True) -> dict:
     out_sha = hashlib.sha256(_canon(output)).hexdigest()
     detail = {"models": [{"name": m, "sha256": model_hash(m)} for m in models], "params": params,
-              "derived": True, "note": "AI/analysis output: an indicator for human review, not evidence."}
+              "derived": True, "note": "AI/analysis output: an indicator for human review, not evidence.",
+              "reproducible": reproducible}
+    if not reproducible:
+        # Recording the inputs, the model hash and the parameters is only half of reproducibility:
+        # it also matters whether re-running them returns the same answer.  Speech decoding
+        # retries a failed window by sampling, which is random and cannot be seeded, so two runs
+        # of the same audio differ.  Saying so here is what stops output_sha256 from being read
+        # as a promise the pipeline cannot keep.
+        detail["reproducibility_note"] = (
+            "Re-running this step on the same input may produce a different output: the decoder "
+            "retries unclear audio by sampling, which is not seeded. output_sha256 fixes what this "
+            "run produced; it does not predict what a re-run will produce.")
     row = {"id": "AIO-" + uuid.uuid4().hex[:10], "case_id": case_id, "file_id": file_id, "kind": kind,
            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "input_sha256": input_sha256,
            "output_sha256": out_sha, "detail": detail, "data": output}
