@@ -127,9 +127,11 @@ async function renderHome() {
     </div>
     <div class="panel"><h3>Upload an evidence package</h3>
       <div class="drop">
-        <p class="muted">Pick a folder holding the evidence files (video/audio) and the documents (certificates as PDF or scans, inventory and hash reports as CSV/XLSX).</p>
+        <p class="muted">Pick a whole folder, or individual files, or both: evidence (video/audio), documents (certificates as PDF or scans, hash reports, inventories), call records (CDR) and bank statements (CSV/XLSX).</p>
         <input type="text" id="caseName" placeholder="Case name" value="Uploaded case" style="width:100%;margin-bottom:8px">
-        <input type="file" id="folder" webkitdirectory multiple><br><br>
+        <div><b>Folder:</b> <input type="file" id="folder" webkitdirectory multiple></div>
+        <div style="margin-top:6px"><b>Files:</b> <input type="file" id="pickFiles" multiple
+          accept=".xlsx,.xls,.csv,.pdf,.docx,.txt,.png,.jpg,.jpeg,.tif,.tiff,.mp4,.dav,.mkv,.avi,.mov,.3gp,.h264,.ts,.wav,.mp3,.m4a,.amr,.img,.dd,.raw,.e01,.001,.bin"></div><br>
         <button id="upBtn">Analyse package</button>
       </div>
     </div>
@@ -186,11 +188,16 @@ async function renderHome() {
     } catch (err) { toast(err.message); e.target.disabled = false; }
   };
   $("#upBtn").onclick = async (e) => {
-    const files = $("#folder").files;
-    if (!files.length) return toast("Choose a folder first");
-    const fd = new FormData();
+    const files = [...$("#folder").files, ...$("#pickFiles").files];
+    if (!files.length) return toast("Choose a folder or some files first");
+    const fd = new FormData(), used = new Set();
     fd.append("name", $("#caseName").value || "Uploaded case");
-    for (const f of files) fd.append("files", f, f.webkitRelativePath || f.name);
+    for (const f of files) {
+      let n = f.webkitRelativePath || f.name, k = 1;
+      while (used.has(n)) n = n.replace(/(\.[^.]*)?$/, (ext) => `_${k++}${ext}`);  // same name picked twice
+      used.add(n);
+      fd.append("files", f, n);
+    }
     e.target.disabled = true;
     e.target.innerHTML = `<span class="spinner"></span> Analysing…`;
     try {
@@ -367,9 +374,9 @@ function renderRef(r) {
     let body = "";
     if (p) body = pageImg(`/api/cases/${S.cid}/pages/${p.image}`, p.width, p.height, r.bbox);
     else if (doc.pages?.table && r.row) {
-      const tb = doc.pages.table, i = r.row - 2;
+      const tb = doc.pages.table, rn = tb.row_numbers || tb.rows.map((_, k) => k + 2), i = rn.indexOf(r.row);
       const rows = tb.rows.map((row, k) => ({ row, k })).filter(({ k }) => Math.abs(k - i) <= 2);
-      body = `<div class="scroll"><table class="t"><tr><th>#</th>${tb.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map(({ row, k }) => `<tr class="${k === i ? "hlrow" : ""}"><td>${k + 2}</td>${row.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+      body = `<div class="scroll"><table class="t"><tr><th>#</th>${tb.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map(({ row, k }) => `<tr class="${k === i ? "hlrow" : ""}"><td>${rn[k]}</td>${row.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
     }
     const conf = r.conf != null ? ` · conf ${Math.round(r.conf * 100)}%` : "";
     return `<div class="src"><div class="h"><b>${esc(r.label)}</b><span class="muted">${esc(doc.name)}${r.page ? " · p." + r.page : ""}${r.row ? " · row " + r.row : ""} · ${esc(r.method)}${conf}</span></div>
@@ -505,16 +512,22 @@ function tabLineage() {
 }
 
 /* --------------------------------------------------------------- documents */
+const DOC_ROWS = 200, AUDIT_ROWS = 300;
 function tabDocs() {
   const D = S.data;
+  if (!D.documents?.length) { $("#tabbody").innerHTML = `<div class="panel muted">No documents in this case.</div>`; return; }
   $("#tabbody").innerHTML = D.documents.map((d) => {
     const recs = D.records.filter((r) => r.doc_id === d.id);
     let preview = "";
     if (d.pages?.pages?.length) preview = d.pages.pages.map((p) => `<div class="pageview" style="max-height:360px"><img src="/api/cases/${S.cid}/pages/${p.image}" loading="lazy"></div>`).join("");
-    else if (d.pages?.table) preview = `<div class="scroll" style="max-height:300px"><table class="t"><tr>${d.pages.table.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${d.pages.table.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+    else if (d.pages?.table) {
+      const T = d.pages.table, rows = T.rows || [], shown = rows.slice(0, DOC_ROWS);
+      preview = `<div class="scroll" style="max-height:300px"><table class="t"><tr>${(T.headers || []).map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${shown.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>
+        ${rows.length > DOC_ROWS ? `<p class="muted">Showing first ${DOC_ROWS} of ${rows.length.toLocaleString()} rows. All rows are used in the checks.</p>` : ""}`;
+    }
     const cert = recs.find((r) => r.kind === "certificate");
-    const fields = cert ? `<table class="t"><tr><th>Field</th><th>Extracted value</th><th>Confidence</th><th>Method</th></tr>${Object.entries(cert.data).map(([k, v]) => {
-      const s = cert.sources[k] || {};
+    const fields = cert ? `<table class="t"><tr><th>Field</th><th>Extracted value</th><th>Confidence</th><th>Method</th></tr>${Object.entries(cert.data || {}).map(([k, v]) => {
+      const s = (cert.sources || {})[k] || {};
       return `<tr><td>${esc(k)}</td><td class="mono">${esc(v ?? "(blank)")}</td><td>${s.conf != null ? Math.round(s.conf * 100) + "%" : "—"}</td><td>${esc(s.method)}</td></tr>`;
     }).join("")}</table>` : `<p class="muted">${recs.length} records extracted.</p>`;
     return `<div class="panel"><h3>${esc(d.name)} <span class="chip">${esc(d.doc_type)}</span> <span class="chip">${esc(d.method)}</span></h3>
@@ -549,13 +562,20 @@ async function tabTimeline() {
 }
 
 /* ------------------------------------------------------------------- audit */
-async function tabAudit() {
-  const a = await api(`/api/cases/${S.cid}/audit`);
+async function tabAudit(all) {
+  $("#tabbody").innerHTML = `<div class="panel">Loading audit log…</div>`;
+  let a;
+  try { a = await api(`/api/cases/${S.cid}/audit`); }
+  catch (e) { $("#tabbody").innerHTML = `<div class="panel"><span class="chip bad">Could not load the audit log</span> ${esc(e.message)}</div>`; return; }
+  if (S.tab !== "audit") return;
+  const total = a.events.length, evs = all ? a.events : a.events.slice(-AUDIT_ROWS);
+  const short = (p) => { const j = JSON.stringify(p) || ""; return j.length > 300 ? j.slice(0, 300) + "…" : j; };
   $("#tabbody").innerHTML = `<div class="panel"><p>Chain status: ${a.chain.valid ? `<span class="chip ok">intact</span>` : `<span class="chip bad">broken at event ${a.chain.broken_at}</span>`} · ${a.chain.count} events · head <span class="mono">${esc(a.chain.head)}</span></p>
   <p class="muted">Each event stores the SHA-256 of the previous one, so editing or deleting any past event breaks the chain.</p>
   <div class="scroll"><table class="t"><tr><th>#</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Details</th><th>Hash</th></tr>
-  ${a.events.map((e) => `<tr><td>${e.seq}</td><td>${esc(e.ts)}</td><td>${esc(e.actor)}</td><td>${esc(e.action)}</td><td class="mono" style="font-size:11px">${esc(JSON.stringify(e.payload))}</td><td class="mono" style="font-size:11px">${esc(e.hash.slice(0, 16))}…</td></tr>`).join("")}</table></div>
-  ${S.data.reports.length ? `<h3 style="margin-top:16px">Issued reports</h3><table class="t"><tr><th>Report</th><th>Created</th><th>PDF SHA-256</th></tr>${S.data.reports.map((r) => `<tr><td><a href="/api/reports/${r.id}.pdf" target="_blank">${r.id}</a></td><td>${esc(r.created)}</td><td class="mono" style="font-size:11px">${r.sha256}</td></tr>`).join("")}</table>` : ""}</div>`;
+  ${evs.map((e) => `<tr><td>${e.seq}</td><td>${esc(e.ts)}</td><td>${esc(e.actor)}</td><td>${esc(e.action)}</td><td class="mono" style="font-size:11px">${esc(short(e.payload))}</td><td class="mono" style="font-size:11px">${esc(String(e.hash || "").slice(0, 16))}…</td></tr>`).join("")}</table></div>
+  ${!all && total > AUDIT_ROWS ? `<p class="muted">Showing the latest ${AUDIT_ROWS} of ${total.toLocaleString()} events (the chain check above covers all of them). <button class="small light" onclick="tabAudit(true)">Show all</button></p>` : ""}
+  ${S.data.reports?.length ? `<h3 style="margin-top:16px">Issued reports</h3><table class="t"><tr><th>Report</th><th>Created</th><th>PDF SHA-256</th></tr>${S.data.reports.map((r) => `<tr><td><a href="/api/reports/${r.id}.pdf" target="_blank">${r.id}</a></td><td>${esc(r.created)}</td><td class="mono" style="font-size:11px">${r.sha256}</td></tr>`).join("")}</table>` : ""}</div>`;
 }
 
 /* ------------------------------------------------------------------ verify */
@@ -745,9 +765,11 @@ async function tabAI() {
     html += `<div class="panel"><b>📡 Tower dump / CDR analysis</b> <span class="sub">· ${c.rows} records · ${c.in_window} in window ${esc(c.window[0])} – ${esc(c.window[1])} · ${c.unique_numbers} numbers</span>
       ${c.device_links.map((d) => `<div class="panel" style="background:#eef7f5;margin:8px 0"><b>Device match:</b> IMEI ${esc(d.imei)} (number ${esc(d.number)}) at ${esc(d.time)} on ${esc(d.tower)}
         = seized device of <b>${esc(d.file)}</b>. ${d.video_window ? (d.consistent_with_video ? `<span class="chip ok">consistent with video ${esc(d.video_window)}</span>` : `<span class="chip bad">${d.minutes_from_video} min from video</span>`) : ""} <span class="sub">(CDR row ${d.row})</span></div>`).join("")}
-      <div class="grid3"><div><b>Strongest contact pairs</b><table class="t">${c.top_pairs.map((p) => `<tr><td>${esc(p.a)}</td><td>↔ ${esc(p.b)}</td><td>${p.calls}</td></tr>`).join("")}</table></div>
+      ${c.target ? cdrTarget(c.target) : ""}
+      <div class="grid3" ${c.target ? 'style="display:none"' : ""}><div><b>Strongest contact pairs</b><table class="t">${c.top_pairs.map((p) => `<tr><td>${esc(p.a)}</td><td>↔ ${esc(p.b)}</td><td>${p.calls}</td></tr>`).join("")}</table></div>
       <div><b>Most active numbers</b><table class="t">${c.top_numbers.slice(0, 8).map((n) => `<tr><td>${esc(n.number)}</td><td>${n.calls}</td><td>${esc(n.first)}–${esc(n.last)}</td></tr>`).join("")}</table></div></div>${prov(cd)}</div>`;
   }
+  outs.filter((o) => o.kind === "bank_analysis").forEach((o) => { html += bankPanel(o, prov); });
   const en = outs.filter((o) => o.kind === "enhancement");
   if (en.length) html += `<div class="panel"><b>Derived enhancements</b>${en.map((o) => `<div>${esc(name(o.file_id))} @ ${o.detail.params.t}s</div>${prov(o)}`).join("")}</div>`;
   body.innerHTML = html;
@@ -938,4 +960,55 @@ async function testClaim() {
     ${r.clock_note ? `<div class="panel" style="background:#fbf6ec;margin-top:8px">⚠ ${esc(r.clock_note)}</div>` : ""}
     <div class="sub">${esc(r.rule || "")} · recorded as ${esc(r.id || "")}</div></div>`;
   S.aiOut = null;
+}
+
+
+// ---------------------------------------------------------------- CDR (one subscriber) and bank statements
+const inr = (v) => v == null ? "—" : "₹" + Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const mins = (s) => s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
+
+function cdrTarget(t) {
+  const maxH = Math.max(...t.hours, 1);
+  const bars = t.hours.map((h, i) => `<div title="${i}:00 · ${h} calls" style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center">
+    <div style="width:80%;height:${Math.round(60 * h / maxH)}px;background:${i >= 23 || i < 5 ? "#c0504d" : "#2f6f8f"};border-radius:2px"></div><span class="sub" style="font-size:9px">${i}</span></div>`).join("");
+  const tbl = (rows) => `<table class="t"><tr><th>Number</th><th>Calls</th><th>Talk time</th><th>In / Out / SMS</th><th>First – last</th></tr>${rows.map((r) =>
+    `<tr><td class="mono">${esc(r.number)}</td><td>${r.calls}</td><td>${mins(r.secs)}</td><td>${r.in} / ${r.out} / ${r.sms}</td><td class="sub">${esc(r.first)} – ${esc(r.last)}</td></tr>`).join("")}</table>`;
+  return `<div class="panel" style="background:#f4f8fb;margin:8px 0"><b>Subscriber CDR</b> · number <span class="mono">${esc(t.number)}</span>
+    · ${esc(t.period[0])} – ${esc(t.period[1])} · ${t.calls} records · ${t.unique_contacts} contacts · ${t.talk_minutes} min talk
+    <div class="sub">${Object.entries(t.types).map(([k, v]) => `${esc(k)} ${v}`).join(" · ")}</div></div>
+    <div class="grid3"><div><b>Top contacts by number of calls</b>${tbl(t.top_by_calls)}</div>
+    <div><b>Top contacts by talk time</b>${tbl(t.top_by_duration)}</div></div>
+    <div class="grid3" style="margin-top:8px"><div><b>Handsets used (IMEI)</b> ${t.handsets.length > 1 ? `<span class="chip sug">${t.handsets.length} handsets: check the change</span>` : ""}
+      <table class="t"><tr><th>IMEI</th><th>Calls</th><th>First – last used</th></tr>${t.handsets.map((h) => `<tr><td class="mono">${esc(h.imei)}</td><td>${h.calls}</td><td class="sub">${esc(h.first)} – ${esc(h.last)}</td></tr>`).join("")}</table></div>
+    <div><b>Most used cell sites</b><table class="t"><tr><th>Cell (CGI)</th><th>Calls</th><th>Lat / Long</th><th>First – last</th></tr>${t.top_cells.map((c) =>
+      `<tr><td class="mono">${esc(c.cell)}</td><td>${c.calls}</td><td class="sub">${c.lat ? esc(c.lat + ", " + c.lon) : "—"}</td><td class="sub">${esc(c.first)} – ${esc(c.last)}</td></tr>`).join("")}</table></div></div>
+    <div style="margin-top:8px"><b>Calls by hour of day</b> <span class="sub">(red = 23:00–05:00)</span><div style="display:flex;gap:2px;height:76px;margin-top:4px">${bars}</div></div>
+    ${t.night_contacts.length ? `<div style="margin-top:6px"><b>Night contacts (23:00–05:00):</b> ${t.night_contacts.map((n) => `<span class="mono">${esc(n.number)}</span> (${n.night})`).join(", ")}</div>` : ""}
+    ${t.silent_gaps.length ? `<div class="sub" style="margin-top:4px"><b>No activity for more than 3 days:</b> ${t.silent_gaps.map((g) => `${esc(g.from)} → ${esc(g.to)} (${g.days} d)`).join("; ")}</div>` : ""}`;
+}
+
+function bankPanel(o, prov) {
+  const b = o.data;
+  if (!b.rows) return `<div class="panel"><b>🏦 Bank statement</b> <span class="sub">· no transactions could be read</span>${prov(o)}</div>`;
+  const bc = b.balance_check;
+  const row = (x) => `<tr><td>${esc(x.date)}</td><td>${x.debit ? `<span style="color:#b03a2e">−${inr(x.debit)}</span>` : `<span style="color:#1e7d4f">+${inr(x.credit)}</span>`}</td><td>${esc(x.channel)}</td><td>${esc(x.party)}</td><td class="sub">row ${x.row}</td></tr>`;
+  return `<div class="panel"><b>🏦 Bank statement analysis</b> <span class="sub">· ${esc(b.document || "")} · ${b.rows} transactions · ${esc(b.period[0])} – ${esc(b.period[1])}</span>
+    <div class="grid3" style="margin:8px 0"><div class="panel"><div class="sub">Money in</div><b style="color:#1e7d4f">${inr(b.money_in)}</b></div>
+      <div class="panel"><div class="sub">Money out</div><b style="color:#b03a2e">${inr(b.money_out)}</b></div>
+      <div class="panel"><div class="sub">Opening → closing balance</div><b>${inr(b.opening_balance)} → ${inr(b.closing_balance)}</b></div></div>
+    <div>${bc.checked ? (bc.ok ? `<span class="chip ok">Balance carries forward on all ${bc.checked} rows</span>` : `<span class="chip bad">Balance breaks at ${bc.breaks.length} row(s)</span>`) : `<span class="chip sug">No balance column: continuity not checked</span>`}
+      ${b.flags.map((f) => `<div style="margin-top:4px">⚠ ${esc(f)}</div>`).join("")}</div>
+    ${bc.breaks.length ? `<table class="t" style="margin-top:6px"><tr><th>Row</th><th>Date</th><th>Expected balance</th><th>Printed</th><th>Difference</th><th>Narration</th></tr>${bc.breaks.map((x) =>
+      `<tr><td>${x.row}</td><td>${esc(x.date)}</td><td>${inr(x.expected)}</td><td>${inr(x.printed)}</td><td><b>${inr(x.difference)}</b></td><td class="sub">${esc(x.narration)}</td></tr>`).join("")}</table>` : ""}
+    <div class="grid3" style="margin-top:8px"><div><b>Top counterparties</b> <span class="sub">(name as written in the narration)</span><table class="t"><tr><th>Party</th><th>In</th><th>Out</th><th>Txns</th></tr>${b.top_parties.map((p) =>
+      `<tr><td>${esc(p.party)}</td><td>${inr(p.in)}</td><td>${inr(p.out)}</td><td>${p.count}</td></tr>`).join("")}</table></div>
+    <div><b>Largest transactions</b><table class="t">${b.largest.map(row).join("")}</table></div></div>
+    <div class="grid3" style="margin-top:8px"><div><b>By month</b><table class="t"><tr><th>Month</th><th>In</th><th>Out</th><th>Txns</th></tr>${b.months.map((m) => `<tr><td>${esc(m.month)}</td><td>${inr(m.in)}</td><td>${inr(m.out)}</td><td>${m.count}</td></tr>`).join("")}</table></div>
+    <div><b>By channel</b><table class="t"><tr><th>Channel</th><th>In</th><th>Out</th><th>Txns</th></tr>${b.channels.map((m) => `<tr><td>${esc(m.channel)}</td><td>${inr(m.in)}</td><td>${inr(m.out)}</td><td>${m.count}</td></tr>`).join("")}</table>
+      <div class="sub" style="margin-top:4px">Cash: deposits ${inr(b.cash.deposits)} · withdrawals ${inr(b.cash.withdrawals)} (${b.cash.count} txns)</div></div></div>
+    ${b.pass_through.length ? `<div style="margin-top:8px"><b>Money in and straight out (within 48 h)</b><table class="t"><tr><th>Date in</th><th>From</th><th>In</th><th>Out</th><th>Out by</th><th>Rows</th></tr>${b.pass_through.map((p) =>
+      `<tr><td>${esc(p.date)}</td><td>${esc(p.from)}</td><td>${inr(p.in)}</td><td>${inr(p.out)}</td><td>${esc(p.out_date)}</td><td class="sub">${p.row} → ${p.out_by_row}</td></tr>`).join("")}</table></div>` : ""}
+    ${b.cash.near_pan_limit.length ? `<div style="margin-top:8px"><b>Cash deposits just under ₹50,000</b><table class="t">${b.cash.near_pan_limit.map(row).join("")}</table></div>` : ""}
+    ${b.phones.length ? `<div style="margin-top:8px"><b>Phone numbers in narrations</b> ${b.phones.map((p) => `<span class="chip ${p.in_cdr ? "bad" : "sug"}">${esc(p.number)} ×${p.count}${p.in_cdr ? " · in call records" : ""}</span>`).join(" ")}</div>` : ""}
+    <div class="sub" style="margin-top:6px">Leads for an investigator, not conclusions. Every item gives its statement row.</div>${prov(o)}</div>`;
 }

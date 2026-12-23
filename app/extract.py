@@ -230,6 +230,7 @@ def parse_date(s: str | None) -> datetime | None:
 # ------------------------------------------------------------------------ tables
 
 def _col(cols: list[str], *keys, exclude=()) -> str | None:
+    keys, exclude = [norm(k) for k in keys], [norm(e) for e in exclude]
     for c in cols:
         n = norm(c)
         if all(k in n for k in keys) and not any(e in n for e in exclude):
@@ -237,19 +238,81 @@ def _col(cols: list[str], *keys, exclude=()) -> str | None:
     return None
 
 
-def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
+_PLACEHOLDER = re.compile(r"^(column\d+|unnamed.*|nan|none)$")
+
+
+def _header_row(raw: pd.DataFrame, scan: int = 40) -> int:
+    """Operator CDRs and bank statements put titles, account details and blank lines above the
+    real column headers. The header is the first row (of the first `scan`) with the most
+    non-empty, non-numeric text cells; placeholder names such as 'Column2' do not count."""
+    best, best_i = 0, 0
+    for i in range(min(scan, len(raw))):
+        cells = [str(v).strip() for v in raw.iloc[i].tolist()]
+        score = sum(1 for v in cells if v and not _PLACEHOLDER.match(norm(v))
+                    and not re.fullmatch(r"[\d\s.,:/+\-]+", v))
+        if score > best:
+            best, best_i = score, i
+    return best_i
+
+
+def _read_table(path: str) -> tuple[pd.DataFrame, int]:
+    """Returns the table with its real headers, and the spreadsheet row number of the first data row."""
     if path.lower().endswith(".csv"):
-        df = pd.read_csv(path, dtype=str).fillna("")
+        raw = None
+        for enc in ("utf-8-sig", "cp1252"):
+            try:
+                raw = pd.read_csv(path, dtype=str, header=None, keep_default_na=False, encoding=enc,
+                                  on_bad_lines="skip", engine="python")
+                break
+            except UnicodeDecodeError:
+                continue
     else:
-        df = pd.read_excel(path, dtype=str).fillna("")
+        sheets = pd.read_excel(path, dtype=str, header=None, sheet_name=None)
+        raw = max(sheets.values(), key=lambda d: d.shape[0] * max(d.shape[1], 1))  # the sheet holding the data
+    raw = raw.fillna("")
+    h = _header_row(raw)
+    cols, seen = [], {}
+    for j, v in enumerate(raw.iloc[h].tolist()):
+        name = " ".join(str(v).split()) or f"Column{j + 1}"
+        if name in seen:
+            seen[name] += 1
+            name = f"{name} ({seen[name]})"
+        else:
+            seen[name] = 0
+        cols.append(name)
+    df = raw.iloc[h + 1:].copy()
+    df.columns = cols
+    df = df[[c for c in cols if not (c.startswith("Column") and not df[c].astype(str).str.strip().any())]]
+    keep = df.apply(lambda r: sum(1 for v in r if str(v).strip()) >= 2, axis=1)  # drop blank / footer lines
+    first = h + 2
+    rows = [i for i, k in enumerate(keep.tolist()) if k]
+    df = df[keep.values]
+    df.index = [first + i for i in rows]  # index = spreadsheet row number, for sources
+    return df, first
+
+
+def _is_bank(n: str) -> bool:
+    has = lambda *ks: any(k in n for k in ks)
+    return (has("withdrawal", "debit") and has("deposit", "credit")) or \
+        (has("balance") and has("narration", "particular", "description", "remark") and has("amount", "debit", "credit"))
+
+
+def _clean_date(s: str) -> str:
+    s = (s or "").strip()
+    return s[:-9] if s.endswith(" 00:00:00") else s
+
+
+def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
+    df, _first = _read_table(path)
     cols = list(df.columns)
     n = norm(" ".join(cols))
-    table = {"headers": cols, "rows": df.values.tolist()}
+    rownum = df.index.tolist()
+    table = {"headers": cols, "rows": df.values.tolist()[:2000], "row_numbers": rownum[:2000]}
     records = []
 
     def rec(kind, i, mapping):
         data = {f: (str(df.iloc[i][c]).strip() if c else "") or None for f, c in mapping.items()}
-        sources = {f: {"doc_id": doc_id, "row": i + 2, "col": c, "conf": 1.0} for f, c in mapping.items() if c}
+        sources = {f: {"doc_id": doc_id, "row": rownum[i], "col": c, "conf": 1.0} for f, c in mapping.items() if c}
         records.append({"kind": kind, "data": data, "sources": sources})
 
     if "source" in n and "output" in n:
@@ -282,15 +345,55 @@ def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
         tz = "IST" if capture and "ist" in norm(capture) else ("UTC" if capture and "utc" in norm(capture) else None)
         for r in records:
             r["data"]["capture_tz_label"] = tz
-    elif ("cell" in n or "tower" in n) and ("imei" in n or "calling" in n or "msisdn" in n):
+    elif _is_bank(n):
+        kind = "bank_statement"
+        m = {"date": _col(cols, "txn", "date") or _col(cols, "transaction", "date") or _col(cols, "date", exclude=("value",)) or _col(cols, "date"),
+             "value_date": _col(cols, "value", "date"),
+             "narration": _col(cols, "narration") or _col(cols, "particular") or _col(cols, "description")
+                          or _col(cols, "remark") or _col(cols, "details"),
+             "ref": _col(cols, "chq") or _col(cols, "cheque") or _col(cols, "ref") or _col(cols, "utr"),
+             "debit": _col(cols, "withdrawal") or _col(cols, "debit") or _col(cols, "dr", exclude=("address",)),
+             "credit": _col(cols, "deposit") or _col(cols, "credit") or _col(cols, "cr", exclude=("description", "particular")),
+             "amount": _col(cols, "amount", exclude=("withdrawal", "deposit", "debit", "credit")),
+             "drcr": _col(cols, "drcr") or _col(cols, "type", exclude=("account",)),
+             "balance": _col(cols, "balance")}
+        if m["debit"] == m["credit"]:
+            m["credit"] = None
+        for i in range(len(df)):
+            rec("bank_row", i, m)
+        for r in records:
+            r["data"]["date"] = _clean_date(r["data"]["date"])
+        records = [r for r in records if r["data"]["date"] and re.search(r"\d", r["data"]["date"])]
+    elif ("cell" in n or "tower" in n or "cgi" in n) and ("imei" in n or "calling" in n or "msisdn" in n or "bparty" in n):
         kind = "cdr"
-        m = {"a_party": _col(cols, "calling") or _col(cols, "a party") or _col(cols, "msisdn"),
-             "b_party": _col(cols, "called") or _col(cols, "b party"), "start": _col(cols, "start") or _col(cols, "time"),
-             "duration": _col(cols, "duration"), "type": _col(cols, "type"), "imei": _col(cols, "imei"),
-             "cell_id": _col(cols, "cell"), "tower": _col(cols, "tower", "address") or _col(cols, "address"),
-             "lat": _col(cols, "lat"), "lon": _col(cols, "lon")}
+        date_c, time_c = _col(cols, "date"), _col(cols, "time", exclude=("date",))
+        start_c = _col(cols, "start", exclude=("date",)) or _col(cols, "datetime") or _col(cols, "callstart")
+        cell_c = _col(cols, "first", "cgi", exclude=("lat", "long")) or _col(cols, "cell", exclude=("lat", "long")) \
+            or _col(cols, "cgi", exclude=("lat", "long"))
+        ll_c = _col(cols, "first", "lat") or _col(cols, "lat", "long")
+        m = {"a_party": _col(cols, "calling") or _col(cols, "a party") or _col(cols, "msisdn") or _col(cols, "target"),
+             "b_party": _col(cols, "called") or _col(cols, "b party"),
+             "start": start_c or (None if date_c and time_c else (date_c or time_c)),
+             "duration": _col(cols, "duration") or _col(cols, "durs") or _col(cols, "dur"),
+             "type": _col(cols, "call", "type") or _col(cols, "type"), "imei": _col(cols, "imei"),
+             "cell_id": cell_c, "tower": _col(cols, "tower", "address") or _col(cols, "address") or _col(cols, "site"),
+             "lat": _col(cols, "lat", exclude=("long",)), "lon": _col(cols, "lon", exclude=("lat",)),
+             "service": _col(cols, "service")}
         for i in range(len(df)):
             rec("cdr_row", i, m)
+            d, src = records[-1]["data"], records[-1]["sources"]
+            if not start_c and date_c and time_c:
+                d["start"] = f"{_clean_date(str(df.iloc[i][date_c]))} {str(df.iloc[i][time_c]).strip()}".strip()
+                src["start"] = {"doc_id": doc_id, "row": rownum[i], "col": f"{date_c} + {time_c}", "conf": 1.0}
+            if ll_c and not d.get("lat"):
+                mm = re.match(r"\s*(-?\d+\.\d+)\s*[/,]\s*(-?\d+\.\d+)", str(df.iloc[i][ll_c]))
+                if mm:
+                    d["lat"], d["lon"] = mm.group(1), mm.group(2)
+            for f in ("b_party", "imei", "cell_id", "tower"):
+                if d.get(f) in ("-", "NA", "N/A"):
+                    d[f] = None
+            if d.get("b_party"):
+                d["b_party"] = re.sub(r"\.0$", "", d["b_party"])
     else:
         kind = "table"
     return kind, records, table

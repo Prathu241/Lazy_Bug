@@ -19,7 +19,8 @@ HLEN = {"md5": 32, "sha1": 40, "sha256": 64}
 SEV_ORDER = {"Critical": 0, "Major": 1, "Minor": 2}
 SEVERITY = {"H1": "Critical", "H2": "Critical", "H4": "Critical", "C0": "Critical", "D1": "Critical", "T3": "Critical",
             "H3": "Major", "I1": "Major", "I2": "Major", "T1": "Major", "T2": "Major", "C1": "Major", "C2": "Major",
-            "C3": "Major", "Z1": "Major", "Z2": "Minor", "Z3": "Minor", "K1": "Major"}
+            "C3": "Major", "Z1": "Major", "Z2": "Minor", "Z3": "Minor", "K1": "Major",
+            "B1": "Major", "B2": "Minor", "B3": "Minor", "B4": "Minor", "B5": "Minor"}
 SUGGEST_AT = 0.85
 FIELD_HI = {"exhibit": "प्रदर्श", "file_name": "फ़ाइल का नाम", "device": "उपकरण", "serial_a": "उपकरण क्रमांक",
             "extraction_date": "निष्कर्षण तिथि", "party": "व्यक्ति का नाम", "algo": "हैश एल्गोरिथम",
@@ -124,8 +125,54 @@ class Engine:
         self.certificates()
         self.clocks()
         self.custody()
+        self.bank()
         self.findings.sort(key=lambda f: (SEV_ORDER[f["severity"]], f["rule"]))
         return self.links, self.findings, self.exhibits()
+
+    def bank(self):
+        """B1-B5: bank statement checks. B1 is arithmetic (balance must carry forward); B2 is order and
+        duplicates; B3-B5 are investigative leads, never conclusions."""
+        from . import bank, cdr
+        rows = self.recs("bank_row")
+        if not rows:
+            return
+        nums = {cdr.digits(r["data"].get(k))[-10:] for r in self.recs("cdr_row") for k in ("a_party", "b_party")} - {""}
+        for did in dict.fromkeys(r["doc_id"] for r in rows):
+            mine = [r for r in rows if r["doc_id"] == did]
+            byrow = {r["sources"].get("date", {}).get("row"): r for r in mine}
+            name = self.docs.get(did, {}).get("name", "bank statement")
+            a = bank.analyse(mine, nums)
+            if not a.get("rows"):
+                continue
+
+            def refs(*pairs):
+                out = []
+                for row, field in pairs:
+                    rec = byrow.get(row)
+                    if rec and rec["data"].get(field) is not None:
+                        out.append(self.ref_rec(rec, field, f"{name} · row {row}"))
+                return out
+
+            for b in a["balance_check"]["breaks"]:
+                self.find("B1", {"doc": name, "row": b["row"], "prev_row": b["prev_row"], "date": b["date"],
+                                 "expected": b["expected"], "printed": b["printed"], "difference": b["difference"]},
+                          refs((b["prev_row"], "balance"), (b["row"], "balance"), (b["row"], "debit"), (b["row"], "credit")))
+            if a["order_problems"] or a["duplicates"]:
+                self.find("B2", {"doc": name, "order": len(a["order_problems"]), "dups": len(a["duplicates"]),
+                                 "rows": [x["row"] for x in a["order_problems"]][:5] + [x["row"] for x in a["duplicates"]][:5]},
+                          refs(*[(x["row"], "date") for x in (a["order_problems"] + a["duplicates"])[:6]]))
+            near = a["cash"]["near_pan_limit"]
+            if len(near) >= 2:
+                self.find("B3", {"doc": name, "count": len(near), "total": sum(x["credit"] for x in near),
+                                 "dates": ", ".join(x["date"] for x in near[:6])},
+                          refs(*[(x["row"], "credit") for x in near[:6]]))
+            for p in a["pass_through"][:5]:
+                self.find("B4", {"doc": name, "date": p["date"], "amount": p["in"], "out": p["out"], "from": p["from"],
+                                 "out_date": p["out_date"], "row": p["row"], "out_row": p["out_by_row"]},
+                          refs((p["row"], "credit"), (p["row"], "narration"), (p["out_by_row"], "debit"), (p["out_by_row"], "narration")))
+            for ph in [x for x in a["phones"] if x["in_cdr"]][:5]:
+                self.find("B5", {"doc": name, "number": ph["number"], "count": ph["count"], "rows": ph["rows"]},
+                          refs(*[(r, "narration") for r in ph["rows"][:4]]))
 
     def hash_report(self):
         for r in self.recs("hash_row"):

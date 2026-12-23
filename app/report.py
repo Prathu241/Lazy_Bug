@@ -111,7 +111,8 @@ def build_report(case_id: str, base_url: str) -> dict:
     el.append(Paragraph("TraceSure checks that evidence records are consistent. It does not declare evidence authentic, "
                         "tampered or legally admissible. Every finding below must be reviewed by a competent person.", SM))
 
-    el.append(Paragraph("1. Findings and corrective actions", H2))
+    num = _Sections()
+    el.append(num("Findings and corrective actions"))
     for i, f in enumerate(findings, 1):
         d = f["data"]
         srcs = "<br/>".join(
@@ -128,14 +129,14 @@ def build_report(case_id: str, base_url: str) -> dict:
         block.setStyle(TableStyle([("LINEBEFORE", (0, 0), (0, -1), 3, SEV_COL[f["severity"]])]))
         el.append(KeepTogether([block, Spacer(1, 5)]))
 
-    el.append(Paragraph("2. Exhibit completeness", H2))
+    el.append(num("Exhibit completeness"))
     rows = [["File", "Exhibit", "Role", "Score", "Checks"]]
     for e in info["exhibits"]:
         rows.append([Paragraph(esc(e["name"]), SM), esc(e.get("exhibit")), esc(e.get("role")), f"{e['score']}%",
                      Paragraph("<br/>".join(("[OK] " if ch["ok"] else "[FAIL] ") + esc(ch["label"]) for ch in e["checks"]), SM)])
     el.append(_table(rows, [55 * mm, 15 * mm, 18 * mm, 14 * mm, 78 * mm]))
 
-    el.append(Paragraph("3. Evidence inventory (computed hashes)", H2))
+    el.append(num("Evidence inventory (computed hashes)"))
     rows = [["EVD-UUID / file", "Size", "SHA-256 / SHA-1 / MD5"]]
     for f in files:
         itk = (f.get("media") or {}).get("intake") or {}
@@ -148,7 +149,7 @@ def build_report(case_id: str, base_url: str) -> dict:
                      Paragraph(f"<font face='{MONO}' size=6.5>{f['sha256']}<br/>{f['sha1']}<br/>{f['md5']}</font>", SM)])
     el.append(_table(rows, [62 * mm, 18 * mm, 100 * mm]))
 
-    el.append(Paragraph("4. Evidence links", H2))
+    el.append(num("Evidence links"))
     names = {f["id"]: f["name"] for f in files}
     tier = {1: "1 · Verified (hash)", 2: "2 · Documented", 3: "3 · Suggested (needs human)"}
     rows = [["From", "To", "Tier", "Rule", "Status"]]
@@ -159,7 +160,7 @@ def build_report(case_id: str, base_url: str) -> dict:
         rows.append([Paragraph(esc(a), SM), Paragraph(esc(names.get(l["b_id"], l["b_id"])), SM), tier[l["tier"]], l["rule"],
                      f"{l['status']}" + (f" ({round(l['score'] * 100)}%)" if l.get("score") else "")])
     el.append(_table(rows, [52 * mm, 52 * mm, 32 * mm, 22 * mm, 22 * mm]))
-    el.extend(_ai_sections(case_id, files, docs, links, recs))
+    el.extend(_ai_sections(case_id, files, docs, links, recs, num))
 
     def footer(canvas, d):
         canvas.saveState()
@@ -196,14 +197,33 @@ def build_draft(case_id: str, file_id: str) -> bytes:
     return cert63.build(case_id, file_id)
 
 
-def _ai_sections(case_id, files, docs, links, recs) -> list:
-    """Sections 5-10: AI / computer vision, transcripts, CDR, relationships, provenance, security."""
+class _Sections:
+    """Hands out section numbers in document order.
+
+    Most sections are conditional - no tower dump, no CDR section; one recording,
+    no Chronos section - so a hard-coded number is wrong as soon as a case is
+    missing something. Numbering as each heading is written keeps the report
+    sequential whatever the case contains.
+    """
+
+    def __init__(self):
+        self.n = 0
+
+    def __call__(self, title: str):
+        self.n += 1
+        return Paragraph(f"{self.n}. {title}", H2)
+
+
+def _ai_sections(case_id, files, docs, links, recs, num) -> list:
+    """AI / computer vision, transcripts, CDR, relationships, provenance,
+    Chronos, statements, recovered data, and security. All conditional except
+    the first and last, so `num` numbers them as they are written."""
     import io as _io
     from reportlab.platypus import Image as RLImage
     from . import modelguard, provenance, vault, ai as _ai
     outs = db.select("ai_outputs", "case_id=?", (case_id,), "created")
     names = {f["id"]: f["name"] for f in files}
-    el = [Paragraph("5. AI and computer-vision analysis (indicators for human review)", H2),
+    el = [num("AI and computer-vision analysis (indicators for human review)"),
           Paragraph("Motion detection (OpenCV MOG2) and object detection (YOLOv8n, ONNX) on frames sampled at 2 fps; "
                     "on-screen text by RapidOCR; clock continuity and content-jump checks for possible edits; sharpness for "
                     "blur. Wall-clock times use the file's recorded creation time (IST).", SM)]
@@ -234,7 +254,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
                              + (" (advances with playback)" if cc["consistent"] else " (DOES NOT advance with playback)")
                              if cc else "On-screen clock: not found") + f". Indicators: {esc(ind)}.", SM))
     tr = [o for o in outs if o["kind"] == "transcript"]
-    el.append(Paragraph("6. Speech transcripts (faster-whisper, offline)", H2))
+    el.append(num("Speech transcripts (faster-whisper, offline)"))
     if not tr:
         el.append(Paragraph("No media with speech.", SM))
     for o in tr:
@@ -247,7 +267,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
                          f"{sgm['conf']:.0%}" + (" (low)" if sgm["low_confidence"] else "")])
         el.append(_table(rows, [24 * mm, 20 * mm, 118 * mm, 12 * mm]))
     cd = next((o for o in outs if o["kind"] == "cdr_analysis"), None)
-    el.append(Paragraph("7. Call detail records / tower dump", H2))
+    el.append(num("Call detail records / tower dump"))
     if cd:
         c = cd["data"]
         el.append(Paragraph(f"{c['rows']} records; {c['in_window']} in the incident window {c['window'][0]} – {c['window'][1]} "
@@ -260,9 +280,45 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
                                 f"{esc(dl['tower'])}, the same IMEI as the seized device for <b>{esc(dl['file'])}</b>. "
                                 + (f"Consistent with that video's recording window {dl['video_window']}." if dl.get("consistent_with_video")
                                    else f"{dl.get('minutes_from_video', '?')} min away from the video's recording window." if dl.get("video_window") else ""), SM))
+        t = c.get("target")
+        if t:
+            el.append(Paragraph(f"Subscriber CDR of <b>{esc(t['number'])}</b>, {esc(t['period'][0])} – {esc(t['period'][1])}: "
+                                f"{t['calls']} records, {t['unique_contacts']} contacts, {t['talk_minutes']} min talk time; "
+                                f"{len(t['handsets'])} handset(s) (IMEI).", B))
+            rows = [["Contact", "Calls", "Talk (s)", "In/Out/SMS", "First – last"]] + \
+                [[x["number"], x["calls"], x["secs"], f"{x['in']}/{x['out']}/{x['sms']}", f"{x['first']} – {x['last']}"] for x in t["top_by_calls"][:8]]
+            el.append(_table(rows, [34 * mm, 16 * mm, 20 * mm, 26 * mm, 84 * mm]))
+            rows = [["IMEI", "Calls", "First – last used"]] + [[h["imei"], h["calls"], f"{h['first']} – {h['last']}"] for h in t["handsets"]]
+            el.append(_table(rows, [50 * mm, 20 * mm, 110 * mm]))
     else:
         el.append(Paragraph("No call detail records in this package.", SM))
-    el.append(Paragraph("8. How each item relates to the case", H2))
+    for bo in [o for o in outs if o["kind"] == "bank_analysis"]:
+        b = bo["data"]
+        el.append(num("Bank statement" + (f": {b.get('document')}" if b.get("document") else "")))
+        if not b.get("rows"):
+            el.append(Paragraph("No transactions could be read.", SM))
+            continue
+        bc = b["balance_check"]
+        el.append(Paragraph(f"{b['rows']} transactions, {b['period'][0]} – {b['period'][1]}. Money in Rs {b['money_in']:,.2f}; "
+                            f"money out Rs {b['money_out']:,.2f}. " +
+                            ("Balance carries forward on every row." if bc["ok"] else
+                             f"<b>Balance does not carry forward at {len(bc['breaks'])} row(s).</b>" if bc["checked"] else
+                             "No balance column, so continuity was not checked."), B))
+        for f in b["flags"]:
+            el.append(Paragraph("• " + esc(f), SM))
+        if bc["breaks"]:
+            rows = [["Row", "Date", "Expected", "Printed", "Difference"]] + \
+                [[x["row"], x["date"], f"{x['expected']:,.2f}", f"{x['printed']:,.2f}", f"{x['difference']:,.2f}"] for x in bc["breaks"][:15]]
+            el.append(_table(rows, [16 * mm, 26 * mm, 40 * mm, 40 * mm, 40 * mm]))
+        rows = [["Counterparty (as written)", "In", "Out", "Txns"]] + \
+            [[Paragraph(esc(p["party"]), SM), f"{p['in']:,.2f}", f"{p['out']:,.2f}", p["count"]] for p in b["top_parties"][:10]]
+        el.append(_table(rows, [86 * mm, 34 * mm, 34 * mm, 16 * mm]))
+        if b["pass_through"]:
+            rows = [["Date in", "From", "In", "Out within 48 h", "Rows"]] + \
+                [[p["date"], Paragraph(esc(p["from"]), SM), f"{p['in']:,.2f}", f"{p['out']:,.2f}", f"{p['row']} → {p['out_by_row']}"] for p in b["pass_through"][:10]]
+            el.append(_table(rows, [24 * mm, 62 * mm, 30 * mm, 34 * mm, 26 * mm]))
+        el.append(Paragraph("These are leads for an investigator, not conclusions. Each item names its statement row.", SM))
+    el.append(num("How each item relates to the case"))
     rows = [["Evidence", "Recorded in", "Linked to", "AI summary"]]
     for f in files:
         ins = [l for l in links if l["b_id"] == f["id"]]
@@ -281,7 +337,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
                      Paragraph(esc(", ".join(docs_in) or "—"), SM), Paragraph(esc(", ".join(outs_from) or "—"), SM),
                      Paragraph(esc("; ".join(summ) or "—"), SM)])
     el.append(_table(rows, [42 * mm, 52 * mm, 34 * mm, 52 * mm]))
-    el.append(Paragraph("9. AI output provenance (each output is a derived item with its own hashes)", H2))
+    el.append(num("AI output provenance (each output is a derived item with its own hashes)"))
     rows = [["ID", "Kind", "Input", "Model (pinned SHA-256)", "Output SHA-256", "OK"]]
     for o in outs:
         ms = ", ".join(f"{m['name']} {(m['sha256'] or '')[:10]}" for m in o["detail"]["models"]) or "deterministic analysis"
@@ -293,7 +349,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
     ch = next((o for o in outs if o["kind"] == "chronos"), None)
     if ch:
         C = ch["data"]
-        el.append(Paragraph("11. Chronos: device clocks reconciled and one corrected timeline", H2))
+        el.append(num("Chronos: device clocks reconciled and one corrected timeline"))
         el.append(Paragraph("Shared moments recorded by several devices (light flashes, the same sound, network time) give "
                             "equations between device clocks, solved together by weighted least squares. Phone "
                             "creation times are not trusted automatically: real time comes only from references an "
@@ -319,7 +375,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
         el.append(_table(rows[:45], [24 * mm, 104 * mm, 52 * mm]))
         tests = [o for o in outs if o["kind"] == "claim_test"]
         if tests:
-            el.append(Paragraph("12. Statements tested against the evidence", H2))
+            el.append(num("Statements tested against the evidence"))
             rows = [["Statement", "Verdict", "Raw clocks would say", "Evidence"]]
             for o in tests:
                 ev = "; ".join(f"{e['time']} {e['source']}" for e in (o["data"].get("evidence") or [])[:4]) or "—"
@@ -328,7 +384,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
             el.append(_table(rows, [70 * mm, 26 * mm, 30 * mm, 54 * mm]))
     for o in [o for o in outs if o["kind"] == "carving"]:
         C = o["data"]
-        el.append(Paragraph("13. Deleted data recovered from unallocated space", H2))
+        el.append(num("Deleted data recovered from unallocated space"))
         el.append(Paragraph(
             "When a file is deleted its name is removed but its data blocks usually remain until "
             "something overwrites them. Each block of the image was classified by FragNet, a local "
@@ -353,7 +409,7 @@ def _ai_sections(case_id, files, docs, links, recs) -> list:
 
     ms = modelguard.status(_ai.OLLAMA)
     vi = vault.info()
-    el.append(Paragraph("Security and integrity at the time of this report", H2))
+    el.append(num("Security and integrity at the time of this report"))
     el.append(Paragraph(
         f"Encryption at rest: {esc(vi['algorithm'])}, per-file keys, master key protected by {esc(vi['key_protection'])} "
         f"(key id {vi['key_id']}). AI models pinned: {sum(m['ok'] for m in ms['models'])}/{len(ms['models'])} verified "

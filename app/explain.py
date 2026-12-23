@@ -154,6 +154,52 @@ TEMPLATES = {
         title_hi=f"साक्ष्य की हिरासत-श्रृंखला में असंभव क्रम ({v['file']})",
         explanation_hi=f"{v['text']}। साक्ष्य के जीवन का बाद वाला चरण पहले वाले चरण से पहले दर्ज है, जो संभव नहीं है।",
         fix_hi="दोनों तिथियों को मूल ज़ब्ती मेमो, लैब रजिस्टर और प्रमाण पत्र से मिलाएँ और गलत रिकॉर्ड सुधारें।"),
+    "B1": lambda v: dict(
+        title=f"Bank balance does not carry forward at row {v['row']} ({v['doc']})",
+        explanation=f"Row {v['prev_row']}'s balance plus this row's credit minus its debit gives Rs {v['expected']:,.2f}, but the "
+                    f"statement prints Rs {v['printed']:,.2f} on {v['date']} (difference Rs {v['difference']:,.2f}). A row may have "
+                    "been removed, added or edited between rows, or the export is incomplete.",
+        fix="Obtain the statement for this period directly from the bank (certified copy under the Bankers' Books Evidence Act) "
+            "and compare these rows.",
+        title_hi=f"बैंक शेष पंक्ति {v['row']} पर आगे नहीं जुड़ता ({v['doc']})",
+        explanation_hi=f"पिछली पंक्ति के शेष में जमा जोड़ने और निकासी घटाने पर Rs {v['expected']:,.2f} आता है, पर विवरण में "
+                       f"{v['date']} को Rs {v['printed']:,.2f} छपा है (अंतर Rs {v['difference']:,.2f})। कोई पंक्ति हटाई, जोड़ी या बदली गई हो सकती है।",
+        fix_hi="इस अवधि का विवरण सीधे बैंक से (बैंकर्स बुक्स एविडेंस एक्ट के तहत प्रमाणित प्रति) लें और इन पंक्तियों का मिलान करें।"),
+    "B2": lambda v: dict(
+        title=f"Bank statement rows out of order or duplicated ({v['doc']})",
+        explanation=f"{v['order']} row(s) are dated earlier than the row above them and {v['dups']} row(s) are exact duplicates "
+                    f"(rows {', '.join(map(str, v['rows']))}). Bank exports are normally in strict date order without repeats.",
+        fix="Compare these rows with a fresh export or the bank's certified copy.",
+        title_hi=f"बैंक विवरण की पंक्तियाँ क्रम से बाहर या दोहराई गई ({v['doc']})",
+        explanation_hi=f"{v['order']} पंक्ति(याँ) ऊपर वाली पंक्ति से पहले की तिथि की हैं और {v['dups']} पंक्ति(याँ) हूबहू दोहराई गई हैं।",
+        fix_hi="इन पंक्तियों का नए निर्यात या बैंक की प्रमाणित प्रति से मिलान करें।"),
+    "B3": lambda v: dict(
+        title=f"{v['count']} cash deposits just under Rs 50,000 ({v['doc']})",
+        explanation=f"Cash deposits between Rs 45,000 and Rs 49,999 on {v['dates']}, Rs {v['total']:,.2f} in all. Deposits kept just "
+                    "below the PAN reporting limit can indicate structuring. This is a lead, not a conclusion.",
+        fix="Ask the bank for the deposit slips and branch CCTV for these dates, and identify who made the deposits.",
+        title_hi=f"Rs 50,000 से ठीक कम के {v['count']} नकद जमा ({v['doc']})",
+        explanation_hi=f"{v['dates']} को Rs 45,000 से Rs 49,999 के नकद जमा, कुल Rs {v['total']:,.2f}। PAN सीमा से ठीक नीचे रखे जमा "
+                       "संरचना (structuring) का संकेत हो सकते हैं। यह केवल सुराग है।",
+        fix_hi="इन तिथियों की जमा पर्चियाँ और शाखा CCTV बैंक से माँगें और जमा करने वाले की पहचान करें।"),
+    "B4": lambda v: dict(
+        title=f"Rs {v['amount']:,.0f} received and sent out again within 48 hours ({v['doc']})",
+        explanation=f"Rs {v['amount']:,.2f} came in on {v['date']} from {v['from']} (row {v['row']}) and Rs {v['out']:,.2f} left by "
+                    f"{v['out_date']} (up to row {v['out_row']}). Money passing straight through an account is a common pattern in "
+                    "mule accounts. This is a lead, not a conclusion.",
+        fix="Trace the sender and the receivers through their banks and ask the account holder to explain the transfers.",
+        title_hi=f"Rs {v['amount']:,.0f} आए और 48 घंटे में आगे भेज दिए गए ({v['doc']})",
+        explanation_hi=f"{v['date']} को {v['from']} से Rs {v['amount']:,.2f} आए और {v['out_date']} तक Rs {v['out']:,.2f} निकल गए। "
+                       "खाते से सीधे गुज़रता पैसा म्यूल खातों में आम है। यह केवल सुराग है।",
+        fix_hi="भेजने और पाने वालों का उनके बैंकों से पता लगाएँ और खाताधारक से स्पष्टीकरण लें।"),
+    "B5": lambda v: dict(
+        title=f"Phone number {v['number']} appears in both the bank statement and the call records",
+        explanation=f"{v['number']} is written in {v['count']} transaction narration(s) in {v['doc']} (rows "
+                    f"{', '.join(map(str, v['rows']))}), usually as a UPI id, and the same number is in the call records.",
+        fix="Get the subscriber details for this number and the UPI id's KYC from the bank or payment app.",
+        title_hi=f"फ़ोन नंबर {v['number']} बैंक विवरण और कॉल रिकॉर्ड दोनों में है",
+        explanation_hi=f"{v['number']} {v['doc']} के {v['count']} लेनदेन विवरण में लिखा है (अक्सर UPI id के रूप में), और यही नंबर कॉल रिकॉर्ड में भी है।",
+        fix_hi="इस नंबर के ग्राहक विवरण और UPI id का KYC बैंक या भुगतान ऐप से प्राप्त करें।"),
 }
 
 

@@ -46,6 +46,10 @@ def analyse(rows: list[dict], inventory: list[dict], files: list[dict], video_wi
     else:
         w0, w1 = min(c["t"] for c in calls), max(c["t"] for c in calls)
     in_win = [c for c in calls if w0 <= c["t"] <= w1]
+    window_basis = "video evidence span +/- 30 min" if video_windows else "whole record"
+    if video_windows and not in_win:  # the recordings are from another period: analyse the whole record
+        w0, w1 = min(c["t"] for c in calls), max(c["t"] for c in calls)
+        in_win, window_basis = calls, "whole record (no calls during the video evidence)"
 
     numbers = defaultdict(lambda: {"calls": 0, "first": None, "last": None, "cells": set(), "imei": set()})
     for c in in_win:
@@ -95,7 +99,11 @@ def analyse(rows: list[dict], inventory: list[dict], files: list[dict], video_wi
     timeline = sorted(({"time": c["t"].strftime("%H:%M:%S"), "a": c.get("a_party"), "b": c.get("b_party"),
                         "type": c.get("type"), "cell": c.get("cell_id"), "duration": c.get("duration"), "row": c["row"]}
                        for c in in_win), key=lambda x: x["time"])
+    target = subscriber_profile(calls)
+    if target:  # one subscriber's CDR: every call involves the target, so rank the other parties
+        top = [kv for kv in sorted(numbers.items(), key=lambda kv: -kv[1]["calls"]) if kv[0] != target["number"]][:12]
     return {
+        "kind": "subscriber" if target else "tower_dump", "target": target, "window_basis": window_basis,
         "rows": len(calls), "window": [w0.strftime("%Y-%m-%d %H:%M"), w1.strftime("%Y-%m-%d %H:%M")],
         "in_window": len(in_win), "unique_numbers": len(numbers),
         "towers": sorted({(c.get("cell_id"), c.get("tower")) for c in calls if c.get("cell_id")}),
@@ -105,3 +113,80 @@ def analyse(rows: list[dict], inventory: list[dict], files: list[dict], video_wi
         "top_pairs": [{"a": a, "b": b, "calls": n} for (a, b), n in pairs.most_common(8)],
         "device_links": device_links, "timeline": timeline[:60],
     }
+
+
+def _dur(v) -> int:
+    try:
+        return int(float(str(v).strip() or 0))
+    except ValueError:
+        return 0
+
+
+def subscriber_profile(calls: list[dict]) -> dict | None:
+    """A subscriber CDR (one target number, from the operator) rather than a tower dump.
+    Deterministic counts only: contacts, handsets (IMEI changes), locations, hours."""
+    a = Counter(c.get("a_party") for c in calls if c.get("a_party"))
+    if not a:
+        return None
+    num, n = a.most_common(1)[0]
+    if n < 0.9 * len(calls):
+        return None
+    t0, t1 = min(c["t"] for c in calls), max(c["t"] for c in calls)
+    types = Counter((c.get("type") or "?").upper() for c in calls)
+    contacts = defaultdict(lambda: {"calls": 0, "secs": 0, "in": 0, "out": 0, "sms": 0, "first": None, "last": None, "night": 0})
+    for c in calls:
+        b = c.get("b_party")
+        if not b:
+            continue
+        k = contacts[b]
+        k["calls"] += 1
+        k["secs"] += _dur(c.get("duration"))
+        ty = (c.get("type") or "").upper()
+        if ty.startswith("SM") or "SMS" in (c.get("service") or "").upper():
+            k["sms"] += 1
+        elif "IN" in ty:
+            k["in"] += 1
+        else:
+            k["out"] += 1
+        k["first"] = min(filter(None, [k["first"], c["t"]]))
+        k["last"] = max(filter(None, [k["last"], c["t"]]))
+        if c["t"].hour >= 23 or c["t"].hour < 5:
+            k["night"] += 1
+    fmt = lambda d: d.strftime("%Y-%m-%d %H:%M")
+    rank = lambda key: [{"number": b, **{x: v[x] for x in ("calls", "secs", "in", "out", "sms", "night")},
+                         "first": fmt(v["first"]), "last": fmt(v["last"])}
+                        for b, v in sorted(contacts.items(), key=lambda kv: -kv[1][key])[:10]]
+    # handsets: each IMEI with when it was used; a change of handset is a lead worth checking
+    imeis = defaultdict(lambda: {"calls": 0, "first": None, "last": None})
+    for c in calls:
+        im = digits(c.get("imei"))
+        if len(im) >= 14:
+            v = imeis[im[:14]]
+            v["calls"] += 1
+            v["first"] = min(filter(None, [v["first"], c["t"]]))
+            v["last"] = max(filter(None, [v["last"], c["t"]]))
+    handsets = sorted(({"imei": k, "calls": v["calls"], "first": fmt(v["first"]), "last": fmt(v["last"])}
+                       for k, v in imeis.items()), key=lambda x: x["first"])
+    cells = defaultdict(lambda: {"calls": 0, "lat": None, "lon": None, "first": None, "last": None})
+    for c in calls:
+        if c.get("cell_id"):
+            v = cells[c["cell_id"]]
+            v["calls"] += 1
+            v["lat"], v["lon"] = v["lat"] or c.get("lat"), v["lon"] or c.get("lon")
+            v["first"] = min(filter(None, [v["first"], c["t"]]))
+            v["last"] = max(filter(None, [v["last"], c["t"]]))
+    top_cells = [{"cell": k, "calls": v["calls"], "lat": v["lat"], "lon": v["lon"], "first": fmt(v["first"]), "last": fmt(v["last"])}
+                 for k, v in sorted(cells.items(), key=lambda kv: -kv[1]["calls"])[:8]]
+    hours = [0] * 24
+    for c in calls:
+        hours[c["t"].hour] += 1
+    days = sorted({c["t"].date() for c in calls})
+    gaps = []
+    for d0, d1 in zip(days, days[1:]):
+        if (d1 - d0).days > 3:
+            gaps.append({"from": d0.isoformat(), "to": d1.isoformat(), "days": (d1 - d0).days - 1})
+    return {"number": num, "period": [fmt(t0), fmt(t1)], "calls": len(calls), "types": dict(types.most_common()),
+            "unique_contacts": len(contacts), "talk_minutes": round(sum(_dur(c.get("duration")) for c in calls) / 60),
+            "top_by_calls": rank("calls"), "top_by_duration": rank("secs"),
+            "night_contacts": [x for x in rank("night") if x["night"]][:5],
+            "handsets": handsets, "top_cells": top_cells, "hours": hours, "silent_gaps": gaps[:10]}

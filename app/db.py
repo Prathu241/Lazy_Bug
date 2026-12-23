@@ -62,6 +62,16 @@ def insert(table: str, row: dict):
         c.execute(f"insert or replace into {table}({cols}) values({q})", [_enc(v, k) for k, v in row.items()])
 
 
+def insert_many(table: str, rows: list[dict]):
+    """Many rows in one transaction (a 7,000-row CDR would otherwise be 7,000 commits)."""
+    if not rows:
+        return
+    cols = list(rows[0])
+    q = f"insert or replace into {table}({','.join(cols)}) values({','.join('?' for _ in cols)})"
+    with _lock, conn() as c:
+        c.executemany(q, [[_enc(r.get(k), k) for k in cols] for r in rows])
+
+
 def update(table: str, key: str, row: dict):
     sets = ",".join(f"{k}=?" for k in row)
     with _lock, conn() as c:

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import audit, cdr, chronos, db, extract, intake, media, provenance, transcribe, vault, vision
+from . import audit, bank, cdr, chronos, db, extract, intake, media, provenance, transcribe, vault, vision
 from .rules import RULESET_VERSION, Engine
 
 
@@ -118,13 +118,23 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
         ca = cdr.analyse(cdr_rows, inv, files, windows)
         cdr_doc = next((d for d in docs if d["id"] == cdr_rows[0]["doc_id"]), None)
         ai_out.append(("cdr_analysis", None, cdr_doc["sha256"] if cdr_doc else None, [],
-                       {"window": "video evidence span +/- 30 min", "imei_match": "first 14 digits"}, ca))
+                       {"window": ca.get("window_basis", "video evidence span +/- 30 min"), "imei_match": "first 14 digits"}, ca))
         for dl in ca.get("device_links", []):
             if dl.get("file_id"):
                 links.append({"id": uuid.uuid4().hex[:12], "case_id": case_id, "a_type": "record", "a_id": dl["record_id"],
                               "b_type": "file", "b_id": dl["file_id"], "tier": 2, "rule": "CDR-IMEI", "score": None,
                               "status": "documented", "detail": {"imei": dl["imei"], "time": dl["time"], "cell": dl["cell"],
                                                                  "consistent_with_video": dl.get("consistent_with_video")}})
+    bank_rows = [r for r in records if r["kind"] == "bank_row"]
+    if bank_rows:
+        nums = {cdr.digits(r["data"].get(k))[-10:] for r in cdr_rows for k in ("a_party", "b_party")} - {""}
+        for did in dict.fromkeys(r["doc_id"] for r in bank_rows):  # one analysis per statement
+            ba = bank.analyse([r for r in bank_rows if r["doc_id"] == did], nums)
+            bdoc = next((d for d in docs if d["id"] == did), None)
+            ba["document"] = bdoc["name"] if bdoc else None
+            ai_out.append(("bank_analysis", None, bdoc["sha256"] if bdoc else None, [],
+                           {"balance_tolerance": 0.01, "pass_through": "credit >= 10000 out again 90-110% within 48 h",
+                            "structuring": "cash deposits 45000-49999", "method": "deterministic"}, ba))
     timing["ai_vision"] = time.perf_counter() - t
 
     # 8. Chronos: reconcile every device clock and build one corrected timeline
@@ -165,9 +175,8 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
                                                  "verification": im["verification"]}}})
     for d in docs:
         db.insert("documents", d)
-    for r in records:
-        db.insert("records", {"id": r["id"], "case_id": case_id, "doc_id": r["doc_id"], "kind": r["kind"],
-                              "data": r["data"], "sources": r["sources"]})
+    db.insert_many("records", [{"id": r["id"], "case_id": case_id, "doc_id": r["doc_id"], "kind": r["kind"],
+                                "data": r["data"], "sources": r["sources"]} for r in records])
     for l in links:
         db.insert("links", l)
     for fd in findings:
