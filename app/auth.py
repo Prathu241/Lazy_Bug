@@ -191,6 +191,8 @@ def allowed(method: str, path: str, role: str) -> bool:
     if path.startswith("/api/cases/") and not path.startswith(("/api/cases/demo", "/api/cases/upload")):
         if "/claims/" in path:
             return role in ALL
+        if "/time-anchors" in path:  # officer-confirmed time references for Chronos
+            return role in {"admin", "expert", "io"}
         if "/signed-certificate/" in path:  # upload of a DSC-signed §63 certificate
             return role in {"admin", "expert", "io"}
         if path.endswith("/review"):

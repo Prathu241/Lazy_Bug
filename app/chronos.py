@@ -9,7 +9,14 @@ anchors that support it; an anchor that does not fit the others is flagged (poss
 Anchors
   flash     a full-frame light change (power flicker, headlights) seen by several cameras   ~0.1 s
   audio     the same sound in two recordings, found by cross-correlating the waveforms      ~0.01 s
-  network   phone metadata / call records carry operator network time (the reference)       ~1 s
+  reference a time an officer has confirmed: a bank record, a call record, the DVR clock photographed
+            at seizure, or a phone clock checked against network time                      as stated
+
+Modes (chosen from what the evidence allows; Chronos says which and what it cannot establish)
+  single    one recording, no reference: only its internal consistency can be tested
+  relative  several recordings, no confirmed reference: their clocks are aligned to each other
+            (times are on one recording's clock, not verified real time)
+  absolute  at least one confirmed reference: real (IST) time for every recording linked to it
 Checks (validate the solution, not used to solve it)
   transit   the same person (re-identified by appearance) must move camera to camera in a
             plausible order and time
@@ -24,7 +31,16 @@ from datetime import datetime, timedelta
 import cv2
 import numpy as np
 
-from . import media
+from . import db, media
+
+with db.conn() as _c:
+    _c.execute("create table if not exists time_anchors(id text primary key, case_id text, created text, data text)")
+
+
+def references(case_id: str) -> list[dict]:
+    """Time references entered or confirmed by officers for this case (kept across re-analysis)."""
+    return [{**r["data"], "id": r["id"], "created": r["created"]}
+            for r in db.select("time_anchors", "case_id=?", (case_id,), "created")]
 
 # ---------------------------------------------------------------- device clocks
 
@@ -53,12 +69,15 @@ def device_clock(f: dict) -> dict | None:
             tick = hi - 0.05
         base = v0 + timedelta(seconds=1) - timedelta(seconds=tick) if tick else v0
         return {"source": "burned-in clock (OCR)", "base": base, "sigma": 0.15 if tick else 0.8,
-                "network_synced": False}
+                "phone_metadata": False}
     ct = media.creation_ist(m)
     if ct:
         phone = "android" in (m.get("comment") or "").lower() or "iphone" in (m.get("comment") or "").lower() \
             or f["name"].upper().startswith("VID_")
-        return {"source": "file metadata (creation time)", "base": ct, "sigma": 1.0, "network_synced": phone}
+        # a phone usually sets this from the operator network, but nothing in the file proves it: only a candidate
+        # reference until an officer confirms it (a renamed file or a phone with a manual clock looks the same)
+        return {"source": "file metadata (creation time)" + (" · phone, unverified" if phone else ""), "base": ct,
+                "sigma": 1.0, "phone_metadata": phone}
     return None
 
 
@@ -239,6 +258,39 @@ def solve(devices: list[str], equations: list[dict], priors: list[dict]) -> dict
             for d in devices}
 
 
+def blame(devices: list[str], equations: list[dict], priors: list[dict]) -> list[str]:
+    """Which recording is the odd one out?
+
+    A least-squares fit spreads one bad anchor over the whole solution, so after an
+    edit nearly every anchor looks wrong.  To point at a file rather than shrug, refit
+    the system with each device left out in turn: the device whose removal makes every
+    remaining anchor agree is the one the evidence disagrees with.
+
+    A refit only counts if the anchors that remain still over-determine the clocks
+    (more independent equations than unknowns).  Dropping a device until nothing is
+    left to contradict proves nothing, and is skipped.
+    """
+    if all(e.get("fits", True) for e in equations + priors):
+        return []
+    out = []
+    for d in devices:
+        eqs = [dict(e) for e in equations if d not in (e["i"], e["j"])]
+        prs = [dict(p) for p in priors if p["i"] != d]
+        devs = [x for x in devices if x != d]
+        if len(devs) < 2 or not eqs:
+            continue
+        if not prs:  # no reference left: fix one clock (relative comparison is still a valid test)
+            prs = [{"type": "gauge", "i": devs[0], "value": 0.0, "sigma": 0.001}]
+        A = np.array([[1 if x == e["i"] else -1 if x == e["j"] else 0 for x in devs] for e in eqs]
+                     + [[1 if x == p["i"] else 0 for x in devs] for p in prs], float)
+        if A.shape[0] <= np.linalg.matrix_rank(A):
+            continue                      # nothing redundant left: the refit cannot disagree
+        solve(devs, eqs, prs)             # operates on copies; the real anchors are untouched
+        if all(e.get("fits", True) for e in eqs + prs):
+            out.append(d)
+    return out
+
+
 def fmt_offset(s: float) -> str:
     sign = "+" if s >= 0 else "−"
     s = abs(s)
@@ -247,11 +299,44 @@ def fmt_offset(s: float) -> str:
     return f"{sign}{int(h)} h {int(m):02d} min {sec:04.1f} s" if h else f"{sign}{int(m)} min {sec:04.1f} s" if m else f"{sign}{sec:.1f} s"
 
 
-# ---------------------------------------------------------------- main entry
+# ---------------------------------------------------------------- flash matching
 
-def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
+def match_flashes(fa: list[float], fb: list[float], base_diff: float, tol: float = 0.3):
+    """Pair the flashes of two cameras by their pattern, not one at a time.
+
+    Every pairing (flash i in a, flash j in b) proposes an offset.  The offset backed by the most
+    flashes wins.  One flash each is accepted but marked uncorroborated; with several flashes the
+    pattern must be backed by at least two of them and beat every other pattern, or nothing is used.
+    Returns (value, n_matched, corroborated, pairs) or None.
+    """
+    cands = [(base_diff + tb - ta, ta, tb) for ta in fa for tb in fb]
+    if not cands:
+        return None
+    if len(fa) == 1 and len(fb) == 1:
+        v, ta, tb = cands[0]
+        return v, 1, False, [(ta, tb)]
+    best = []
+    for v, _, _ in cands:
+        sup = [(ta, tb) for w, ta, tb in cands if abs(w - v) < tol]
+        sup = list({ta: (ta, tb) for ta, tb in sup}.values())          # one partner per flash
+        best.append((len(sup), v, sup))
+    best.sort(key=lambda x: -x[0])
+    n, v, sup = best[0]
+    rival = next((b for b in best[1:] if abs(b[1] - v) >= 2 * tol), None)
+    if n < 2 or (rival and rival[0] >= n):
+        return None
+    v = float(np.mean([base_diff + tb - ta for ta, tb in sup]))
+    return v, n, True, sup
+
+
+# ---------------------------------------------------------------- measurement (slow: decodes media)
+
+def measure(files: list[dict], integrity: dict | None = None) -> dict:
+    """Everything Chronos reads from the media. Stored with the result so references can be added
+    and the clocks re-solved later without decoding the recordings again."""
     vids = [f for f in files if f["media"].get("video_codec") or f["media"].get("audio")]
     clocks, flashes, tracks, audios = {}, {}, {}, {}
+
     def per_file(f):  # independent per device: ffmpeg decodes and OCR run in parallel
         c = device_clock(f)
         fl = tr = au = None
@@ -272,21 +357,25 @@ def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
             if au is not None:
                 audios[fid] = au
     names = {f["id"]: f["name"] for f in vids}
-    dur = {f["id"]: f["media"].get("duration") or 0 for f in vids}
-    devs = [d for d in clocks]
-    anchors, equations = [], []
-    # flash anchors: match flashes across cameras whose displayed windows could overlap after correction
+    devs = list(clocks)
+    equations, notes = [], []
     fl_ids = [d for d in devs if flashes.get(d)]
     for a_i in range(len(fl_ids)):
         for b_i in range(a_i + 1, len(fl_ids)):
             a, b = fl_ids[a_i], fl_ids[b_i]
-            if len(flashes[a]) == 1 and len(flashes[b]) == 1:
-                ta, tb = flashes[a][0], flashes[b][0]
-                val = ((clocks[b]["base"] - clocks[a]["base"]).total_seconds() + tb - ta)
-                e = {"type": "flash", "i": a, "j": b, "value": val, "sigma": 0.2,
-                     "detail": f"light flash at {ta:.1f} s in {names[a]} and {tb:.1f} s in {names[b]}",
-                     "refs": [{"file_id": a, "t": round(ta, 1)}, {"file_id": b, "t": round(tb, 1)}]}
-                equations.append(e)
+            m = match_flashes(flashes[a], flashes[b], (clocks[b]["base"] - clocks[a]["base"]).total_seconds())
+            if not m:
+                notes.append(f"{names[a]} and {names[b]} both show light flashes, but no single pattern of flashes "
+                             f"matches between them; the flashes were not used as an anchor.")
+                continue
+            val, n, corr, pairs = m
+            ta, tb = pairs[0]
+            detail = (f"{n} light flashes match the same pattern in {names[a]} and {names[b]} (first at {ta:.1f} s / {tb:.1f} s)"
+                      if corr else f"one light flash at {ta:.1f} s in {names[a]} and {tb:.1f} s in {names[b]}: "
+                                   f"single event, not corroborated by a second flash")
+            equations.append({"type": "flash", "i": a, "j": b, "value": val, "sigma": 0.2, "detail": detail,
+                              "corroborated": corr, "matched": n,
+                              "refs": [{"file_id": a, "t": round(ta, 1)}, {"file_id": b, "t": round(tb, 1)}]})
     au_ids = [d for d in devs if d in audios]
     for a_i in range(len(au_ids)):
         for b_i in range(a_i + 1, len(au_ids)):
@@ -294,40 +383,132 @@ def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
             r = audio_lag(audios[a], audios[b])
             if r and r[1] > 12:
                 lag, psr = r
-                # sound at tb in b is at tb+lag in a
                 val = (clocks[b]["base"] - clocks[a]["base"]).total_seconds() - lag
-                equations.append({"type": "audio", "i": a, "j": b, "value": val, "sigma": 0.05,
+                equations.append({"type": "audio", "i": a, "j": b, "value": val, "sigma": 0.05, "corroborated": True,
                                   "detail": f"same sound: {names[b]} at t is {names[a]} at t{lag:+.2f} s (match strength {psr:.0f})",
                                   "refs": [{"file_id": a}, {"file_id": b}], "strength": round(psr, 1)})
-    priors = [{"type": "network", "i": d, "value": 0.0, "sigma": clocks[d]["sigma"],
-               "detail": f"{names[d]}: phone creation time is set from the operator network (reference clock)"}
-              for d in devs if clocks[d]["network_synced"]]
-    sol = solve(devs, equations, priors)
+    return {"names": names, "dur": {f["id"]: f["media"].get("duration") or 0 for f in vids},
+            "clocks": {d: {**c, "base": c["base"].isoformat()} for d, c in clocks.items()},
+            "no_clock": [names[f["id"]] for f in vids if f["id"] not in clocks],
+            "equations": equations, "tracks": tracks, "notes": notes, "integrity": integrity or {}}
+
+
+# ---------------------------------------------------------------- references entered by an officer
+
+def _parse_dt(s: str, day: datetime | None = None) -> datetime:
+    s = (s or "").strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            pass
+    for fmt in ("%H:%M:%S.%f", "%H:%M:%S", "%H:%M"):
+        try:
+            t = datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+        if not day:
+            raise ValueError("a time of day needs a date")
+        return day.replace(hour=t.hour, minute=t.minute, second=t.second, microsecond=t.microsecond)
+    raise ValueError(f"cannot read the time '{s}' (use YYYY-MM-DD HH:MM:SS or HH:MM:SS)")
+
+
+def reference_prior(a: dict, clock: dict, name: str) -> dict:
+    """An officer's reference -> a prior on one device's clock error (o = true − displayed)."""
+    unc = max(0.05, float(a.get("uncertainty_s") or 1.0))
+    src = a.get("source") or "reference"
+    if a["kind"] == "confirm":
+        return {"type": "reference", "i": a["file_id"], "value": 0.0, "sigma": max(unc, clock["sigma"]), "anchor_id": a["id"],
+                "detail": f"{name}: clock confirmed correct by {a.get('by') or 'officer'} ({src}, ± {unc:g} s)"
+                          + (f". {a['note']}" if a.get("note") else "")}
+    ref = _parse_dt(a["reference"])
+    shown = _parse_dt(a["displayed"], ref)
+    if not re.match(r"\s*(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})", a.get("displayed") or ""):
+        # only a time of day was given: take the date that puts it nearest the reference
+        shown = min((shown + timedelta(days=k) for k in (-1, 0, 1)), key=lambda x: abs((ref - x).total_seconds()))
+    return {"type": "reference", "i": a["file_id"], "value": (ref - shown).total_seconds(), "sigma": unc,
+            "anchor_id": a["id"], "shown": shown.isoformat(sep=" "), "reference": ref.isoformat(sep=" "),
+            "detail": f"{name} showed {shown:%H:%M:%S} when {src} records {ref:%Y-%m-%d %H:%M:%S} (± {unc:g} s, "
+                      f"entered by {a.get('by') or 'officer'})" + (f". {a['note']}" if a.get("note") else "")}
+
+
+# ---------------------------------------------------------------- solving and the timeline (fast)
+
+def assemble(raw: dict, records: list[dict], transcripts: dict, anchors: list[dict] | None = None) -> dict:
+    import copy
+    names, dur = raw["names"], {k: v for k, v in raw["dur"].items()}
+    clocks = {d: {**c, "base": datetime.fromisoformat(c["base"])} for d, c in raw["clocks"].items()}
+    equations = copy.deepcopy(raw["equations"])
+    tracks = raw.get("tracks") or {}
+    devs = list(clocks)
+    anchors = [a for a in (anchors or []) if a.get("file_id") in clocks]
+    priors = [reference_prior(a, clocks[a["file_id"]], names[a["file_id"]]) for a in anchors]
+
+    # mode: what can be established from this evidence
+    connected_any = bool(priors)
+    if priors:
+        mode, baseline = "absolute", None
+    elif len(devs) >= 2 and equations:
+        mode = "relative"
+        # baseline: the phone (most likely near network time), else the best-connected device
+        deg = {d: sum(d in (e["i"], e["j"]) for e in equations) for d in devs}
+        phones = [d for d in devs if clocks[d].get("phone_metadata")]
+        baseline = max(phones or devs, key=lambda d: deg[d])
+        priors = [{"type": "gauge", "i": baseline, "value": 0.0, "sigma": 0.001,
+                   "detail": f"{names[baseline]}'s own clock taken as the baseline (not verified)"}]
+    else:
+        mode, baseline = "single", None
+    sol = solve(devs, equations, priors) if devs else {}
+    if mode == "single":
+        sol = {d: {"offset": 0.0, "sigma": 0.0, "resolved": False} for d in devs}
 
     def true_time(d, t):
         return clocks[d]["base"] + timedelta(seconds=t + sol[d]["offset"]) if sol.get(d, {}).get("resolved") else None
 
+    ref_of = {p["i"] for p in priors if p["type"] == "reference"}
+    integ = raw.get("integrity") or {}
     devices = []
     for d in devs:
         s = sol.get(d, {"offset": 0, "sigma": 0, "resolved": False})
-        sup = [e for e in equations if d in (e["i"], e["j"])] + [p for p in priors if p["i"] == d]
+        sup = [e for e in equations if d in (e["i"], e["j"])] + [p for p in priors if p["i"] == d and p["type"] == "reference"]
+        off = s["offset"]
+        if not s["resolved"]:
+            otext = "unknown"
+        elif abs(off) <= 0.5:
+            otext = "on time" if mode == "absolute" else f"same as {names[baseline]}"
+        else:
+            otext = fmt_offset(abs(off))[1:] + (" slow" if off > 0 else " fast") + ("" if mode == "absolute" else f" vs {names[baseline]}")
+        if mode == "absolute":
+            status = ("reference (confirmed)" if d in ref_of else
+                      "correct" if s["resolved"] and abs(off) <= max(1.0, 3 * s["sigma"]) else
+                      "corrected" if s["resolved"] else "cannot be corrected: not linked to a reference")
+        elif mode == "relative":
+            status = ("baseline (not verified)" if d == baseline else
+                      "aligned to baseline" if s["resolved"] else "cannot be aligned: no shared moment")
+        else:
+            status = "checked on its own: real time not established"
+        ic = integ.get(d) or {}
         devices.append({
             "file_id": d, "name": names[d], "clock_source": clocks[d]["source"],
+            "phone_metadata": bool(clocks[d].get("phone_metadata")), "confirmed": d in ref_of,
             "shows_at_start": clocks[d]["base"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-5],
-            "true_at_start": (clocks[d]["base"] + timedelta(seconds=s["offset"])).strftime("%Y-%m-%d %H:%M:%S.%f")[:-5] if s["resolved"] else None,
-            "offset_s": round(s["offset"], 2), "offset_text": "unknown" if not s["resolved"] else (fmt_offset(abs(s["offset"]))[1:] + (" slow" if s["offset"] > 0 else " fast")) if abs(s["offset"]) > 0.5 else "on time",
-            "sigma_s": round(s["sigma"], 2), "resolved": s["resolved"], "anchors": len(sup),
-            "status": ("reference (network time)" if clocks[d]["network_synced"] else
-                       "correct" if s["resolved"] and abs(s["offset"]) <= max(1.0, 3 * s["sigma"]) else
-                       "corrected" if s["resolved"] else "cannot be corrected: no shared anchor"),
+            "true_at_start": (clocks[d]["base"] + timedelta(seconds=off)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-5] if s["resolved"] else None,
+            "offset_s": round(off, 2), "offset_text": otext, "sigma_s": round(s["sigma"], 2), "resolved": s["resolved"],
+            "anchors": len(sup), "status": status,
+            "clock_integrity": ("consistent" if ic.get("consistent") else "INCONSISTENT" if ic.get("consistent") is False else "not checked"),
+            "clock_events": ic.get("events") or [],
         })
 
     # unified timeline
     tl = []
     for d, trs in tracks.items():
-        for k, tr in enumerate(trs):
+        if d not in clocks:
+            continue
+        for tr in trs:
+            raw0 = clocks[d]["base"] + timedelta(seconds=tr["start"])
             t0, t1 = true_time(d, tr["start"]), true_time(d, tr["end"])
-            raw0 = clocks[d]["base"] + timedelta(seconds=tr["start"]) if d in clocks else None
+            if mode == "single":
+                t0, t1 = raw0, clocks[d]["base"] + timedelta(seconds=tr["end"])
             tl.append({"time": t0, "end": t1, "raw": raw0, "source": names[d], "file_id": d, "kind": "person",
                        "subject": f"person in {tr['color']}", "color": tr["color"],
                        "text": f"Person in {tr['color']} seen ({tr['direction']})", "t": tr["start"], "t_end": tr["end"],
@@ -340,25 +521,29 @@ def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
                 continue
             seen_flash.add(round(tt.timestamp()))
             tl.append({"time": tt, "source": "multiple cameras", "kind": "anchor", "text": "Light flash seen by cameras (anchor)",
-                       "file_id": e["i"], "t": e["refs"][0]["t"], "confidence": "measured"})
+                       "file_id": e["i"], "t": e["refs"][0]["t"], "confidence": "measured" if e.get("corroborated") else "measured · single flash"})
     for fid, tr in transcripts.items():
         if fid not in clocks:
             continue
         for sg in tr.get("segments", []):
-            tl.append({"time": true_time(fid, sg["start"]), "source": names.get(fid, fid), "file_id": fid, "kind": "speech",
+            t = true_time(fid, sg["start"]) or (clocks[fid]["base"] + timedelta(seconds=sg["start"]) if mode == "single" else None)
+            tl.append({"time": t, "source": names.get(fid, fid), "file_id": fid, "kind": "speech",
                        "text": f"“{sg['text']}”", "t": sg["start"], "confidence": f"speech-to-text {round(sg['conf'] * 100)}%"})
-    for r in records:
-        if r["kind"] != "cdr_row":
-            continue
-        d = r["data"]
-        try:
-            t = datetime.strptime(d.get("start") or "", "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            continue
-        tl.append({"time": t, "end": t + timedelta(seconds=int(d.get("duration") or 0)), "source": "call records (network time)",
-                   "kind": "call", "subject": d.get("a_party"), "number": d.get("a_party"),
-                   "text": f"{d.get('a_party')} calls {d.get('b_party')} ({d.get('duration')} s) via {d.get('tower')}",
-                   "tower": d.get("tower"), "row": r["sources"].get("start", {}).get("row"), "confidence": "operator record"})
+    if mode != "single":
+        call_conf = "operator record" if mode == "absolute" else \
+            "operator record (network time) · placed against an unverified baseline clock"
+        for r in records:
+            if r["kind"] != "cdr_row":
+                continue
+            d = r["data"]
+            try:
+                t = datetime.strptime(d.get("start") or "", "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                continue
+            tl.append({"time": t, "end": t + timedelta(seconds=int(d.get("duration") or 0)), "source": "call records (network time)",
+                       "kind": "call", "subject": d.get("a_party"), "number": d.get("a_party"),
+                       "text": f"{d.get('a_party')} calls {d.get('b_party')} ({d.get('duration')} s) via {d.get('tower')}",
+                       "tower": d.get("tower"), "row": r["sources"].get("start", {}).get("row"), "confidence": call_conf})
     known = [x for x in tl if x["time"]]
     if known:
         lo = min(x["time"] for x in known if x["kind"] != "call") if any(x["kind"] != "call" for x in known) else None
@@ -367,50 +552,139 @@ def run(files: list[dict], records: list[dict], transcripts: dict) -> dict:
             known = [x for x in known if x["kind"] != "call" or lo - timedelta(minutes=10) <= x["time"] <= hi + timedelta(minutes=5)]
     known.sort(key=lambda x: x["time"])
 
-    # checks: person transits between cameras, spoken times
+    # checks
     checks = []
+    for d in devices:
+        for ev in d["clock_events"]:
+            checks.append({"type": "clock_continuity", "ok": False, "file_id": d["file_id"],
+                           "text": f"{d['name']}: {ev['text']}"})
     people = [x for x in known if x["kind"] == "person"]
-    for c in sorted({p["color"] for p in people}):
-        seq = [p for p in people if p["color"] == c]
-        for a, b in zip(seq, seq[1:]):
-            if a["file_id"] == b["file_id"]:
+    if mode != "single":
+        for c in sorted({p["color"] for p in people}):
+            seq = [p for p in people if p["color"] == c]
+            for a, b in zip(seq, seq[1:]):
+                if a["file_id"] == b["file_id"]:
+                    continue
+                gap = (b["time"] - a["end"]).total_seconds()
+                overlap = b["time"] <= a["end"] and b["time"] >= a["time"]
+                ok = overlap or -2 <= gap <= 300
+                checks.append({"type": "transit", "ok": ok, "text": f"Person in {c}: {a['source']} → {b['source']}, " + (
+                    "seen by both at the same time after correction (overlapping views)" if overlap else
+                    f"{gap:.0f} s later after correction" + ("" if ok else " (implausible)"))})
+                ra, rb = a.get("raw"), b.get("raw")
+                if ra and rb:
+                    raw_gap = (rb - ra).total_seconds()
+                    if not (-60 <= raw_gap <= 600):
+                        checks[-1]["text"] += f"; with the devices' own clocks this would be {raw_gap / 60:+.0f} min (impossible)"
+    if mode == "absolute":
+        for fid, tr in transcripts.items():
+            if fid not in clocks or not sol.get(fid, {}).get("resolved"):
                 continue
-            gap = (b["time"] - a["end"]).total_seconds()
-            overlap = b["time"] <= a["end"] and b["time"] >= a["time"]
-            ok = overlap or -2 <= gap <= 300
-            checks.append({"type": "transit", "ok": ok, "text": f"Person in {c}: {a['source']} → {b['source']}, " + (
-                "seen by both at the same time after correction (overlapping views)" if overlap else
-                f"{gap:.0f} s later after correction" + ("" if ok else " (implausible)"))})
-            ra = a.get("raw")
-            rb = b.get("raw")
-            if ra and rb:
-                raw_gap = (rb - ra).total_seconds()
-                if not (-60 <= raw_gap <= 600):
-                    checks[-1]["text"] += f"; with the devices' own clocks this would be {raw_gap / 60:+.0f} min (impossible)"
-    for fid, tr in transcripts.items():
-        if fid not in clocks or not sol.get(fid, {}).get("resolved"):
-            continue
-        for sg in tr.get("segments", []):
-            for hh, mm, said in spoken_times(sg["text"]):
-                tt = true_time(fid, sg["start"])
-                cands = [tt.replace(hour=(hh % 12) + h12, minute=mm, second=0, microsecond=0) for h12 in (0, 12)]
-                diff = min(abs((c - tt).total_seconds()) for c in cands)
-                checks.append({"type": "speech", "ok": diff <= 120,
-                               "text": f"Witness says “{said}”; recording time after correction is {tt:%H:%M:%S} "
-                                       f"({'agrees' if diff <= 120 else 'disagrees'}, {diff / 60:.1f} min)"})
+            for sg in tr.get("segments", []):
+                for hh, mm, said in spoken_times(sg["text"]):
+                    tt = true_time(fid, sg["start"])
+                    cands = [tt.replace(hour=(hh % 12) + h12, minute=mm, second=0, microsecond=0) for h12 in (0, 12)]
+                    diff = min(abs((c - tt).total_seconds()) for c in cands)
+                    checks.append({"type": "speech", "ok": diff <= 120,
+                                   "text": f"Witness says “{said}”; recording time after correction is {tt:%H:%M:%S} "
+                                           f"({'agrees' if diff <= 120 else 'disagrees'}, {diff / 60:.1f} min)"})
+    # several references on one device: is one constant correction valid for the whole recording?
+    for d in devs:
+        refs = sorted([p for p in priors if p["type"] == "reference" and p["i"] == d and p.get("shown")], key=lambda p: p["shown"])
+        if len(refs) >= 2:
+            a, b = refs[0], refs[-1]
+            span = (datetime.fromisoformat(b["shown"]) - datetime.fromisoformat(a["shown"])).total_seconds()
+            diff = b["value"] - a["value"]
+            tol = 3 * (a["sigma"] ** 2 + b["sigma"] ** 2) ** 0.5
+            ok = abs(diff) <= tol
+            txt = (f"{names[d]}: {len(refs)} references give the same clock error within {tol:.1f} s: constant offset."
+                   if ok else
+                   f"{names[d]}: the clock error changes by {diff:+.1f} s over {span / 60:.0f} min between references "
+                   + (f"(about {abs(diff) / span * 86400:.0f} s per day: drift, or a clock reset in between). "
+                      if span > 0 else ". ")
+                   + "One correction is not valid for the whole recording; apply it only near each reference.")
+            checks.append({"type": "drift", "ok": ok, "file_id": d, "text": txt})
+    suspects = blame(devs, equations, priors) if mode != "single" else []
+    if suspects:
+        worst = max((e for e in equations + priors if not e.get("fits", True)), key=lambda e: e["residual_sigma"])
+        for d in suspects:
+            kinds = sorted({e["type"] for e in equations if d in (e["i"], e["j"])})
+            checks.append({"type": "anchor_conflict", "ok": False, "file_id": d,
+                           "text": f"{names[d]} disagrees with the rest of the evidence. Its anchors "
+                                   f"({' and '.join(kinds)}) imply different clock corrections for the same recording, "
+                                   f"off by up to {worst['residual_sigma']}σ. Every other recording agrees once this one "
+                                   f"is set aside. Consistent with a cut or an inserted stretch; the file must be examined."})
     for e in equations + priors:
-        if not e.get("fits", True):
+        if not e.get("fits", True) and e["type"] != "gauge":
             checks.append({"type": "anchor_conflict", "ok": False,
-                           "text": f"Anchor does not fit the other evidence ({e['residual_sigma']}σ): {e['detail']}. Possible edit or wrong match."})
+                           "text": ("Anchor does not fit" + (" (affected by the conflict above)" if suspects else " the other evidence"))
+                                   + f" ({e['residual_sigma']}σ): {e['detail']}."
+                                   + ("" if suspects else " Possible edit or wrong match.")})
+
+    # corroboration per link: one shared moment is a lead, two independent kinds agreeing is a finding
+    pairs = {}
+    for e in equations:
+        pairs.setdefault(tuple(sorted((e["i"], e["j"]))), []).append(e)
+    for (a, b), es in pairs.items():
+        kinds = sorted({e["type"] for e in es})
+        if len(es) == 1 and not es[0].get("corroborated", True):
+            checks.append({"type": "corroboration", "ok": True, "weak": True,
+                           "text": f"{names[a]} ↔ {names[b]} rests on a single flash only; treat as a lead until a second "
+                                   f"signal (sound, another flash, a reference) agrees."})
+        elif len(kinds) >= 2 and all(e.get("fits", True) for e in es):
+            checks.append({"type": "corroboration", "ok": True,
+                           "text": f"{names[a]} ↔ {names[b]}: {' and '.join(kinds)} independently give the same clock difference."})
 
     coverage = []
     for d in devs:
-        if sol.get(d, {}).get("resolved") and d in dur:
-            coverage.append({"file_id": d, "name": names[d], "from": true_time(d, 0), "to": true_time(d, dur[d])})
+        if d in dur and (sol.get(d, {}).get("resolved") or mode == "single"):
+            st = true_time(d, 0) or clocks[d]["base"]
+            coverage.append({"file_id": d, "name": names[d], "from": st, "to": st + timedelta(seconds=dur[d])})
+
+    linked = [d for d in devices if d["resolved"]]
+    if mode == "absolute":
+        summary = (f"Real time (IST) established for {len(linked)} of {len(devices)} recordings from "
+                   f"{len([p for p in priors if p['type'] == 'reference'])} confirmed reference(s).")
+        cannot = [f"{d['name']}: not linked to any reference or shared moment, so its real time is not established."
+                  for d in devices if not d["resolved"]]
+    elif mode == "relative":
+        summary = (f"Clocks of {len(linked)} recordings aligned to each other. No reference has been confirmed, so all "
+                   f"times are on {names[baseline]}'s clock: the order of events and the gaps between them hold, "
+                   f"the real time of day does not.")
+        cannot = ["Real (IST) time of day: needs a confirmed reference (add a time anchor, or confirm a device clock)."] + \
+                 [f"{d['name']}: no shared moment with the others." for d in devices if not d["resolved"]]
+    elif len(devices) > 1:
+        bad = [d["name"] for d in devices if d["clock_integrity"] == "INCONSISTENT"]
+        summary = (f"{len(devices)} recordings, but no moment shared between them and no reference: each was tested "
+                   f"on its own (clock continuity: {'problems in ' + ', '.join(bad) if bad else 'consistent'}). "
+                   "Times shown are each device's own clock and cannot be compared across recordings.")
+        cannot = ["Order of events across recordings: no shared flash or sound links them.",
+                  "Real (IST) time of day: needs a confirmed reference (add a time anchor)."]
+    else:
+        summary = ("One recording without a reference: only its internal consistency was tested "
+                   f"(clock continuity: {devices[0]['clock_integrity'] if devices else 'not checked'}). "
+                   "Times shown are the device's own clock.") if devices else "No recording with a readable clock."
+        cannot = ["Real (IST) time of day: needs a confirmed reference (add a time anchor)."]
+    if any(d["phone_metadata"] and not d["confirmed"] for d in devices):
+        cannot.append("Phone creation time is not trusted automatically; an officer can confirm it against network time.")
+    cannot += [f"{n}: no readable clock or creation time." for n in raw.get("no_clock", [])]
 
     def ser(x):
         return {k: (v.strftime("%Y-%m-%d %H:%M:%S.%f")[:-5] if isinstance(v, datetime) else v) for k, v in x.items()}
 
-    return {"devices": devices, "anchors": [ser({k: v for k, v in e.items()}) for e in equations + priors],
-            "timeline": [ser(x) for x in known], "checks": checks, "coverage": [ser(c) for c in coverage],
-            "method": "weighted least squares over clock-offset equations; network time as reference"}
+    if mode == "single" and len(devices) > 1:
+        mode = "unlinked"
+    return {"mode": mode, "baseline": baseline, "summary": summary, "cannot_establish": cannot, "notes": raw.get("notes", []),
+            "devices": devices, "anchors": [ser(e) for e in equations + priors if e["type"] != "gauge"],
+            "references": anchors, "timeline": [ser(x) for x in known], "checks": checks,
+            "coverage": [ser(c) for c in coverage], "raw": raw,
+            "method": "weighted least squares over clock-offset equations; "
+                      + {"absolute": "officer-confirmed references fix real time",
+                         "relative": "no confirmed reference: clocks aligned to one baseline",
+                         "single": "single recording: internal consistency only",
+                         "unlinked": "recordings not linked: internal consistency only"}[mode]}
+
+
+def run(files: list[dict], records: list[dict], transcripts: dict, anchors: list[dict] | None = None,
+        integrity: dict | None = None) -> dict:
+    return assemble(measure(files, integrity), records, transcripts, anchors)

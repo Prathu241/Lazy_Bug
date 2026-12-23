@@ -116,6 +116,7 @@ async function renderHome() {
       <button class="gold" id="demoBtn">▶ Run the demo case (8 planted errors)</button>
       <button class="gold" id="demo2Btn">⏱ Run the Chronos demo (4 devices, wrong clocks)</button>
       <button class="gold" id="demo3Btn">🧩 Run the deleted-data demo (fragmented disk image)</button>
+      <button class="gold" id="demo4Btn">✂ Run the edited-footage demo (6 s cut from the DVR)</button>
     </div>
   </section>
   <div class="grid3">
@@ -160,6 +161,16 @@ async function renderHome() {
     e.target.innerHTML = `<span class="spinner"></span> Reconciling clocks…`;
     try {
       const r = await post("/api/cases/demo-chronos");
+      await refreshCases(r.id);
+      location.hash = `#case/${r.id}?tab=chronos`;
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  };
+  const d4 = $("#demo4Btn");
+  if (d4) d4.onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.innerHTML = `<span class="spinner"></span> Checking the anchors…`;
+    try {
+      const r = await post("/api/cases/demo-chronos-edited");
       await refreshCases(r.id);
       location.hash = `#case/${r.id}?tab=chronos`;
     } catch (err) { toast(err.message); e.target.disabled = false; }
@@ -703,7 +714,7 @@ async function tabAI() {
       ${v.events.map((e) => `<tr><td>${e.n}</td><td>${e.start}–${e.end} s</td><td>${esc(e.wall_start || "—")}–${esc(e.wall_end || "—")}</td>
         <td>${esc(e.what)}</td><td>${esc(e.direction || "—")}</td>
         <td><img src="/api/cases/${S.cid}/pages/${e.keyframe}" style="width:180px;border-radius:4px"></td></tr>`).join("") || `<tr><td colspan=6>No activity detected</td></tr>`}</table>
-      <div style="margin-top:6px">On-screen clock: ${cc ? cc.points.map((p) => `${p.t}s→${esc(p.clock)}`).join(" · ") + (cc.consistent ? ` <span class="chip ok">advances with playback</span>` : ` <span class="chip bad">jump: possible edit</span>`) : "not found"}
+      <div style="margin-top:6px">On-screen clock: ${cc ? `read ${cc.points.length}× ${cc.interval_s ? `(every ${cc.interval_s} s)` : ""}: ${cc.points[0].t}s→${esc(cc.points[0].clock)} … ${cc.points[cc.points.length - 1].t}s→${esc(cc.points[cc.points.length - 1].clock)}` + (cc.consistent ? ` <span class="chip ok">advances with playback</span>` : ` <span class="chip bad">jump: possible edit</span>`) : "not found"}
       · Sharpness median ${v.sharpness.median} ${v.sharpness.blurred_frames.length ? `<span class="chip sug">${v.sharpness.blurred_frames.length} blurred frames</span>` : `<span class="chip ok">no blurred frames</span>`}
       ${v.indicators.map((i) => `<div><span class="chip ${i.severity === "Major" ? "bad" : "sug"}">${esc(i.type)}</span> ${esc(i.text)}</div>`).join("")}
       ${v.overlay_text.length ? `<div>On-screen text: ${v.overlay_text.map((x) => `<span class="mono">${esc(x.text)}</span>`).join(", ")}</div>` : ""}</div>
@@ -826,16 +837,24 @@ async function tabChronos() {
   const body = $("#tabbody");
   if (!S.aiOut) { body.innerHTML = `<div class="panel">Loading…</div>`; S.aiOut = await api(`/api/cases/${S.cid}/ai`); }
   const row = S.aiOut.find((o) => o.kind === "chronos");
-  if (!row) { body.innerHTML = `<div class="panel">Chronos needs at least two recordings in a case.</div>`; return; }
+  if (!row) { body.innerHTML = `<div class="panel">Chronos needs at least one recording in a case.</div>`; return; }
   const C = row.data;
+  const mode = C.mode || "absolute";
+  const tlabel = mode === "absolute" ? "True time (IST)" : mode === "relative" ? "Baseline time" : "Device time";
   const hhmm = (s) => (s || "").slice(11, 21);
   const devs = C.devices.map((d) => `<tr><td><b>${esc(d.name)}</b><div class="sub">${esc(d.clock_source)}</div></td>
     <td class="mono">${esc(hhmm(d.shows_at_start))}</td><td class="mono"><b>${esc(hhmm(d.true_at_start) || "—")}</b></td>
     <td><b>${esc(d.offset_text)}</b> <span class="sub">± ${d.sigma_s} s</span></td><td>${d.anchors}</td>
-    <td><span class="chip ${d.status.startsWith("cannot") ? "bad" : d.status === "corrected" ? "sug" : "ok"}">${esc(d.status)}</span></td></tr>`).join("");
-  const anchors = C.anchors.map((a) => `<li><span class="chip ${a.fits === false ? "bad" : "ok"}">${esc(a.type)}</span> ${esc(a.detail)}
+    <td><span class="chip ${d.status.startsWith("cannot") ? "bad" : d.status === "corrected" || d.status.startsWith("baseline") || d.status.startsWith("checked") ? "sug" : "ok"}">${esc(d.status)}</span>
+      ${d.clock_integrity === "INCONSISTENT" ? `<div><span class="chip bad">clock not continuous</span></div>` : ""}
+      ${d.phone_metadata && !d.confirmed && C.raw ? `<div><button class="small light" onclick="confirmClock('${d.file_id}')">Confirm this phone clock…</button></div>` : ""}</td></tr>`).join("");
+  const modeTxt = { absolute: ["ok", "Real time established"], relative: ["sug", "Relative timeline only"], single: ["sug", "Single recording"], unlinked: ["sug", "Recordings not linked"] }[mode];
+  const refs = (C.references || []).map((a) => `<li><span class="chip ok">reference</span> ${esc((C.anchors.find((x) => x.anchor_id === a.id) || {}).detail || a.source)}
+    <span class="sub">${esc(a.id)}</span> <button class="small light" onclick="delAnchor('${a.id}')">remove</button></li>`).join("");
+  const devOpts = C.devices.map((d) => `<option value="${d.file_id}">${esc(d.name)}</option>`).join("");
+  const anchors = C.anchors.filter((a) => a.type !== "reference").map((a) => `<li><span class="chip ${a.fits === false ? "bad" : a.corroborated === false ? "sug" : "ok"}">${esc(a.type)}</span> ${esc(a.detail)}
     ${a.fits === false ? `<b>does not fit (${a.residual_sigma}σ)</b>` : ""}</li>`).join("");
-  const checks = C.checks.map((c) => `<li><span class="chip ${c.ok ? "ok" : "bad"}">${c.ok ? "consistent" : "conflict"}</span> ${esc(c.text)}</li>`).join("");
+  const checks = C.checks.map((c) => `<li><span class="chip ${c.weak ? "sug" : c.ok ? "ok" : "bad"}">${c.weak ? "lead only" : c.ok ? "consistent" : "conflict"}</span> ${esc(c.text)}</li>`).join("") || "<li class='sub'>none</li>";
   const icon = { person: "🧍", call: "📞", speech: "🗣", anchor: "⚡" };
   const tl = C.timeline.map((x) => `<tr class="${x.kind === "call" && !x.subject?.startsWith("90000444") ? "muted" : ""}">
     <td class="mono"><b>${esc(x.time.slice(11, 21))}</b>${x.raw && x.raw.slice(11, 19) !== x.time.slice(11, 19) ? `<div class="sub">device showed ${esc(x.raw.slice(11, 19))}</div>` : ""}</td>
@@ -847,12 +866,51 @@ async function tabChronos() {
     <textarea id="stmt" rows="2" style="width:100%;margin-top:8px;box-sizing:border-box">The accused says he left the market at 8:50 pm and never entered the shop after that. He was wearing a red shirt.</textarea>
     <div class="actions"><button class="gold small" id="parseBtn">Read statement</button></div>
     <div id="claimForm"></div><div id="claimRes"></div></div>
+  <div class="panel" style="border-width:2px"><span class="chip ${modeTxt[0]}" style="font-size:15px">${modeTxt[1]}</span> ${esc(C.summary || "")}
+    ${(C.cannot_establish || []).length ? `<div style="margin-top:6px"><b>Not established:</b><ul>${C.cannot_establish.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+    ${(C.notes || []).map((x) => `<div class="sub">ⓘ ${esc(x)}</div>`).join("")}
+    <div style="margin-top:6px"><b>Trusted time references</b> <span class="sub">· entered and confirmed by an officer; only these fix real time</span>
+      <ul>${refs || "<li class='sub'>none yet</li>"}</ul>
+      ${C.raw ? `<details><summary><b>+ Add a trusted time anchor</b></summary>
+      <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
+        <span>Recording</span><select id="taFile">${devOpts}</select>
+        <span>its clock showed</span><input id="taShown" placeholder="20:13:00" size="10">
+        <span>when</span><input id="taSrc" placeholder="bank transaction record" size="22">
+        <span>records</span><input id="taRef" placeholder="2026-11-20 21:00:00" size="19">
+        <span>±</span><input id="taUnc" value="5" size="3"><span>s</span>
+        <input id="taNote" placeholder="document / exhibit reference" size="24">
+        <button class="small gold" onclick="addAnchor()">Confirm matching event</button></div>
+      <div class="sub">Use the same moment in both: e.g. the card swipe seen on CCTV and the bank's transaction time, or the DVR clock photographed against a phone at seizure.</div></details>` : `<div class="sub">Re-run the analysis once to enable time anchors for this case.</div>`}
+      <div id="taMsg"></div></div></div>
   <div class="panel"><b>⏱ Device clocks reconciled</b> <span class="sub">· ${esc(C.method)}</span>
-    <table class="t" style="margin-top:6px"><tr><th>Device</th><th>Its clock showed</th><th>True time (IST)</th><th>Error</th><th>Anchors</th><th>Status</th></tr>${devs}</table>
+    <table class="t" style="margin-top:6px"><tr><th>Device</th><th>Its clock showed</th><th>${tlabel}</th><th>Error</th><th>Anchors</th><th>Status</th></tr>${devs}</table>
     <div class="grid3" style="margin-top:8px"><div><b>Anchors (shared moments)</b><ul>${anchors}</ul></div><div><b>Independent checks</b><ul>${checks}</ul></div></div></div>
-  <div class="panel"><b>One corrected case timeline</b><div class="scroll" style="max-height:420px"><table class="t"><tr><th>True time</th><th>Event</th><th>Source</th><th>Basis</th></tr>${tl}</table></div></div>
+  <div class="panel"><b>${mode === "absolute" ? "One corrected case timeline" : mode === "relative" ? "One aligned timeline (baseline clock, not verified real time)" : "Timeline on the device's own clock"}</b><div class="scroll" style="max-height:420px"><table class="t"><tr><th>${tlabel}</th><th>Event</th><th>Source</th><th>Basis</th></tr>${tl}</table></div></div>
   <div class="sub mono">${row.id} · output ${row.output_sha256.slice(0, 16)}… ${row.output_hash_ok ? "· hash verified" : "· HASH MISMATCH"}</div>`;
   $("#parseBtn").onclick = parseClaim;
+}
+
+async function addAnchor() {
+  try {
+    const r = await post(`/api/cases/${S.cid}/time-anchors`, { file_id: $("#taFile").value, kind: "event", displayed: $("#taShown").value,
+      reference: $("#taRef").value, uncertainty_s: parseFloat($("#taUnc").value) || 1, source: $("#taSrc").value, note: $("#taNote").value });
+    S.aiOut = null; await tabChronos(); $("#taMsg").innerHTML = `<div class="sub">✓ ${esc(r.summary)}</div>`;
+  } catch (e) { $("#taMsg").innerHTML = `<div class="chip bad">${esc(e.message || e)}</div>`; }
+}
+
+async function confirmClock(fid) {
+  const how = prompt("How was this phone's clock checked against network time? (e.g. 'phone settings show automatic network time, photographed at seizure')");
+  if (!how) return;
+  try {
+    const r = await post(`/api/cases/${S.cid}/time-anchors`, { file_id: fid, kind: "confirm", source: how, uncertainty_s: 1 });
+    S.aiOut = null; await tabChronos(); $("#taMsg").innerHTML = `<div class="sub">✓ ${esc(r.summary)}</div>`;
+  } catch (e) { alert(e.message || e); }
+}
+
+async function delAnchor(aid) {
+  if (!confirm("Remove this time reference? Chronos will re-solve without it (the removal is logged).")) return;
+  await api(`/api/cases/${S.cid}/time-anchors/${aid}`, { method: "DELETE" });
+  S.aiOut = null; await tabChronos();
 }
 
 async function parseClaim() {

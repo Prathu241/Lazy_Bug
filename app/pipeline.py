@@ -129,12 +129,17 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
 
     # 8. Chronos: reconcile every device clock and build one corrected timeline
     t = time.perf_counter()
-    if sum(1 for f in files if f["media"].get("video_codec") or f["media"].get("audio")) >= 2:
+    # one recording is enough: alone it gets a single-device check, with an officer's reference it gets real time
+    if any(f["media"].get("video_codec") or f["media"].get("audio") for f in files):
         trs = {fid: out for kind, fid, _, _, _, out in ai_out if kind == "transcript"}
+        integ = {fid: out.get("clock_check") for kind, fid, _, _, _, out in ai_out if kind == "vision" and out.get("clock_check")}
         try:
-            ch = chronos.run(files, records, trs)
-            ai_out.append(("chronos", None, None, ["rapidocr"], {"method": ch["method"], "anchors": ["flash", "audio", "network"],
-                                                                 "checks": ["transit", "speech"]}, ch))
+            refs = chronos.references(case_id)
+            ch = chronos.run(files, records, trs, refs, integ)
+            ai_out.append(("chronos", None, None, ["rapidocr"], {"method": ch["method"], "mode": ch["mode"],
+                                                                 "anchors": ["flash", "audio", "reference"],
+                                                                 "references": [a["id"] for a in refs],
+                                                                 "checks": ["transit", "speech", "clock_continuity", "drift"]}, ch))
         except Exception as e:  # never block the case on Chronos
             audit.log(case_id, "chronos.failed", {"error": str(e)})
     timing["chronos"] = time.perf_counter() - t

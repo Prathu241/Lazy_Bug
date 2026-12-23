@@ -115,6 +115,60 @@ def _clock_at(path: str, t: float):
     return datetime.fromisoformat(c["value"]) if c else None
 
 
+
+def clock_scan(path: str, dur: float, max_points: int = 24, tol: float = 2.0) -> dict | None:
+    """Adaptive check of the burned-in clock against playback time.
+
+    Sample every few seconds over the whole recording (not just start/middle/end), then narrow each
+    stretch where the clock and playback disagree to about one second.  Reports forward jumps (frames
+    missing / a cut), backward steps, a frozen clock, and a clock running slow against playback.
+    Very short anomalies between samples that leave the clock in step again can still be missed.
+    """
+    if not dur or dur < 1.5:
+        return None
+    step = max(5.0, dur / max_points)
+    ts = [0.1] + [round(k * step, 2) for k in range(1, int((dur - 1.0) / step) + 1)] + [max(0.1, dur - 1.0)]
+    ts = sorted(set(ts))
+    pts = [(t, _clock_at(path, t)) for t in ts]
+    pts = [(t, c) for t, c in pts if c]
+    if len(pts) < 2:
+        return None
+    reads = len(ts)
+
+    def dev(t0, c0, t1, c1):
+        return (c1 - c0).total_seconds() - (t1 - t0)
+
+    events, worst = [], 0.0
+    for (t0, c0), (t1, c1) in zip(pts, pts[1:]):
+        d = dev(t0, c0, t1, c1)
+        worst = max(worst, abs(d))
+        if abs(d) <= tol:
+            continue
+        lo, hi, chi = t0, t1, c1            # narrow to where it happens (clock reads only whole seconds)
+        while hi - lo > 1.0 and reads < max_points + 40:
+            mid = (lo + hi) / 2
+            cm = _clock_at(path, mid); reads += 1
+            if cm and abs(dev(t0, c0, mid, cm)) > tol:
+                hi, chi = mid, cm
+            else:
+                lo = mid
+        adv = (c1 - c0).total_seconds()
+        span = t1 - t0
+        if d > 0:
+            kind, txt = "jump_forward", f"clock jumps ahead by about {d:.0f} s between {lo:.1f} s and {hi:.1f} s of playback (frames missing or a cut)"
+        elif adv < 0:
+            kind, txt = "backward", f"clock goes back by {abs(adv):.0f} s between {lo:.1f} s and {hi:.1f} s of playback (clock reset or footage re-ordered)"
+        elif adv <= 0.25 * span:
+            kind, txt = "frozen", f"clock stops for about {abs(d):.0f} s from {lo:.1f} s of playback (frozen or repeated frames)"
+        else:
+            kind, txt = "slow", f"clock falls {abs(d):.0f} s behind playback between {lo:.1f} s and {hi:.1f} s (repeated frames or wrong frame rate)"
+        events.append({"kind": kind, "t_before": round(lo, 1), "t_after": round(hi, 1), "deviation_s": round(d, 1),
+                       "clock_before": c0.strftime("%H:%M:%S"), "clock_after": chi.strftime("%H:%M:%S"),
+                       "text": "On-screen " + txt + ". Compare the frames either side before relying on this stretch."})
+    return {"points": [{"t": round(t, 1), "clock": c.strftime("%H:%M:%S")} for t, c in pts],
+            "interval_s": round(step, 1), "reads": reads, "max_deviation_s": round(worst, 1),
+            "consistent": not events, "events": events}
+
 def analyse_video(path: str, file_id: str, keyframe_dir: Path, start_ist: datetime | None, fp: list | None = None) -> dict:
     frames, meta = _frames(path, SAMPLE_FPS)
     dur = meta.get("duration") or len(frames) / SAMPLE_FPS
@@ -192,19 +246,9 @@ def analyse_video(path: str, file_id: str, keyframe_dir: Path, start_ist: dateti
 
     # edit indicators: clock continuity + content jumps
     indicators = []
-    checkpoints = [0.1, dur / 2, max(0.1, dur - 1.0)]
-    clocks = [(t, _clock_at(path, t)) for t in checkpoints]
-    clocks = [(t, c) for t, c in clocks if c]
-    clock_check = None
-    if len(clocks) >= 2:
-        worst = 0.0
-        for (t0, c0), (t1, c1) in zip(clocks, clocks[1:]):
-            worst = max(worst, abs((c1 - c0).total_seconds() - (t1 - t0)))
-        clock_check = {"points": [{"t": round(t, 1), "clock": c.strftime("%H:%M:%S")} for t, c in clocks],
-                       "max_deviation_s": round(worst, 1), "consistent": worst <= 2.0}
-        if worst > 2.0:
-            indicators.append({"type": "clock_jump", "severity": "Major",
-                               "text": f"On-screen clock does not advance with playback (off by {worst:.0f} s): possible cut or splice."})
+    clock_check = clock_scan(path, dur)
+    for ev in (clock_check or {}).get("events", []):
+        indicators.append({"type": "clock_jump", "severity": "Major", "t": ev["t_after"], "text": ev["text"]})
     fp = fp or media.fingerprint(path)  # reuse the fingerprint computed at analysis time
     cuts = []
     for i in range(1, len(fp)):

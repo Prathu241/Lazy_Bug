@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import zipfile
+import uuid
 
 import requests
 
@@ -30,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo" / "case_shop_theft"
 DEMO2 = ROOT / "demo" / "case_market_chase"
 DEMO3 = ROOT / "demo" / "unallocated" / "image"
+DEMO4 = ROOT / "demo" / "case_market_chase_edited"
 app = FastAPI(title="TraceSure", version="0.1")
 _run_lock = threading.Lock()
 
@@ -200,6 +202,18 @@ def load_demo2():
         subprocess.run([sys.executable, str(ROOT / "demo" / "make_chronos.py")], check=True)
     with _run_lock:
         cid = pipeline.run_case("Demo · Market chase, 4 devices with wrong clocks (synthetic)", DEMO2)
+    return {"id": cid}
+
+
+@app.post("/api/cases/demo-chronos-edited")
+def load_demo4():
+    """The Chronos case with six seconds cut out of the shop DVR. Two independent
+    checks catch it: the on-screen clock scan finds the jump inside the file, and the
+    anchors inside it stop agreeing with the other recordings."""
+    if not DEMO4.exists():
+        subprocess.run([sys.executable, str(ROOT / "demo" / "make_chronos_tampered.py")], check=True)
+    with _run_lock:
+        cid = pipeline.run_case("Demo · Market chase with an EDITED DVR (synthetic)", DEMO4)
     return {"id": cid}
 
 
@@ -531,8 +545,72 @@ def carve_file(cid: str, fid: str, request: Request):
 def _chronos(cid: str) -> dict:
     row = next((o for o in db.select("ai_outputs", "case_id=?", (cid,)) if o["kind"] == "chronos"), None)
     if not row:
-        raise HTTPException(404, "Chronos needs at least two recordings in the case")
+        raise HTTPException(404, "Chronos needs at least one recording in the case")
     return row["data"]
+
+
+class AnchorIn(BaseModel):
+    file_id: str
+    kind: str = "event"            # event: the device showed X when a reference records Y · confirm: device clock is correct
+    displayed: str = ""
+    reference: str = ""
+    uncertainty_s: float = 1.0
+    source: str = ""
+    note: str = ""
+
+
+def _rechronos(cid: str, user: str) -> dict:
+    """Re-solve the clocks from the stored measurements with the case's current references (no media decode)."""
+    from . import chronos
+    row = next((o for o in db.select("ai_outputs", "case_id=?", (cid,)) if o["kind"] == "chronos"), None)
+    if not row or "raw" not in row["data"]:
+        raise HTTPException(409, "Re-run the analysis once so Chronos keeps its measurements, then add the reference")
+    trs = {o["file_id"]: o["data"] for o in db.select("ai_outputs", "case_id=?", (cid,)) if o["kind"] == "transcript"}
+    refs = chronos.references(cid)
+    ch = chronos.assemble(row["data"]["raw"], db.select("records", "case_id=?", (cid,)), trs, refs)
+    with db._lock, db.conn() as c:
+        c.execute("delete from ai_outputs where id=?", (row["id"],))
+    rec = provenance.record(cid, "chronos", None, None, ["rapidocr"],
+                            {"method": ch["method"], "mode": ch["mode"], "anchors": ["flash", "audio", "reference"],
+                             "references": [a["id"] for a in refs], "replaces": row["id"]}, ch, actor=user)
+    return {"id": rec["id"], "mode": ch["mode"], "summary": ch["summary"]}
+
+
+@app.post("/api/cases/{cid}/time-anchors")
+def add_time_anchor(cid: str, body: AnchorIn, request: Request):
+    from . import chronos
+    _case(cid)
+    ch = _chronos(cid)
+    raw = ch.get("raw") or {}
+    if body.file_id not in (raw.get("clocks") or {}):
+        raise HTTPException(400, "Pick a recording whose clock Chronos could read")
+    if body.kind not in ("event", "confirm"):
+        raise HTTPException(400, "kind must be 'event' or 'confirm'")
+    if not body.source.strip():
+        raise HTTPException(400, "Say where the reference time comes from (e.g. bank record, call record, DVR photo at seizure)")
+    a = {**body.model_dump(), "by": _user(request)}
+    a["id"] = "TA-" + uuid.uuid4().hex[:8]
+    try:  # validate before storing
+        clk = {**raw["clocks"][body.file_id]}
+        clk["base"] = datetime.fromisoformat(clk["base"])
+        chronos.reference_prior(a, clk, raw["names"][body.file_id])
+    except (ValueError, KeyError) as e:
+        raise HTTPException(400, str(e))
+    from datetime import timezone
+    db.insert("time_anchors", {"id": a["id"], "case_id": cid, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                               "data": {k: v for k, v in a.items() if k != "id"}})
+    audit.log(cid, "time_anchor.added", {k: v for k, v in a.items()}, actor=_user(request))
+    return {"anchor": a["id"], **_rechronos(cid, _user(request))}
+
+
+@app.delete("/api/cases/{cid}/time-anchors/{aid}")
+def del_time_anchor(cid: str, aid: str, request: Request):
+    if not db.one("time_anchors", "id=? and case_id=?", (aid, cid)):
+        raise HTTPException(404, "No such reference")
+    with db._lock, db.conn() as c:
+        c.execute("delete from time_anchors where id=? and case_id=?", (aid, cid))
+    audit.log(cid, "time_anchor.removed", {"id": aid}, actor=_user(request))
+    return _rechronos(cid, _user(request))
 
 
 class ClaimIn(BaseModel):
@@ -554,6 +632,13 @@ def claim_parse(cid: str, body: ClaimIn):
 def claim_test(cid: str, body: ClaimIn, request: Request):
     ch = _chronos(cid)
     res = claims.evaluate(body.claim or {}, ch)
+    if ch.get("mode", "absolute") != "absolute":  # times are not verified real time: say so with the verdict
+        warn = {"relative": "No time reference has been confirmed: times are on one recording's clock, not verified "
+                            "real time. The order of events holds; the time of day does not.",
+                "single": "Only one recording and no reference: times are the device's own clock, not verified real time.",
+                "unlinked": "The recordings are not linked and no reference is confirmed: times are each device's own "
+                            "clock and cannot be compared across recordings."}.get(ch["mode"], "")
+        res["clock_note"] = (warn + (" " + res["clock_note"] if res.get("clock_note") else "")).strip()
     rec = provenance.record(cid, "claim_test", None, None, [], {"statement": body.text, "claim": body.claim},
                             {"verdict": res["verdict"], "evidence": res.get("evidence"), "uncorrected": res.get("uncorrected_verdict")},
                             actor=_user(request))
