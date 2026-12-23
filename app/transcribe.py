@@ -23,12 +23,67 @@ from .db_paths import ROOT
 # the base model wrote the speech in Urdu script at 12% confidence, and generic small reached
 # only 0.3.  The Hindi fine-tune reads the same call at 0.89-0.95, covers 100 s of 102 instead
 # of 35, runs faster, and still transcribes English (it keeps code-switched words like "FIR"
-# and "transfer" in Latin script, as spoken).  Set TRACESURE_WHISPER to use another model.
+# and "transfer" in Latin script, as spoken).  Set TRACESURE_WHISPER to use another model
+# "hindi-large" is more accurate on Hindi - on a real call it heard "bail nikaal lo" where
+# this one heard "bill nikaal lo", and in a case about an FIR only one of those is evidence -
+# but it TRANSLITERATES English into Devanagari ("it is around eight fifty-eight" becomes
+# "इट इज अराउंड एट फिफ्टी एट"), which breaks the Chronos speech anchor and anything else that
+# reads times out of a transcript.  Default stays on the model that handles both languages;
+# set TRACESURE_WHISPER=hindi-large for Hindi-only evidence, where accuracy matters most.
 SIZE = os.environ.get("TRACESURE_WHISPER", "hindi-small")
 MODEL_DIR = ROOT / "models" / f"whisper-{SIZE}"
 _model = None
 _DEVICE = "cpu/int8"
+_DLL_DIRS = []  # keep add_dll_directory handles alive for the process lifetime
 _lock = threading.RLock()
+
+
+def _add_cuda_dlls():
+    """Put the pip-installed CUDA libraries on the DLL search path (Windows).
+
+    CTranslate2 needs cuBLAS and cuDNN at run time but does not ship them; they arrive as
+    the nvidia-* wheels inside site-packages, which Windows does not search by default.
+    This must run BEFORE anything imports ctranslate2 - the extension resolves its
+    dependencies once, at import, so registering the directory later has no effect and the
+    failure surfaces much further on as "cublas64_12.dll is not found" from inside encode().
+    """
+    if not hasattr(os, "add_dll_directory"):
+        return
+    try:
+        import nvidia
+    except Exception:
+        return
+    # nvidia is a namespace package: no __file__, and it may span several roots.  Wheels put
+    # the DLLs either in <root>/bin or in <root>/<component>/bin.
+    for root in list(getattr(nvidia, "__path__", [])):
+        try:
+            dirs = [Path(root)] + [p for p in Path(root).iterdir() if p.is_dir()]
+        except Exception:
+            continue
+        for d in dirs:
+            if (d / "bin").is_dir():
+                try:
+                    # The handle must be kept: when it is garbage-collected the directory
+                    # drops off the search path again.
+                    _DLL_DIRS.append(os.add_dll_directory(str(d / "bin")))
+                except Exception:
+                    pass
+    # Adding the directory is not enough on its own.  CTranslate2's native code asks for
+    # "cublas64_12.dll" by bare name through a call that does not consult the directories
+    # added above, so it still fails even though Python can load the very same file.  Loading
+    # each library here puts it in the process by name, and that later request then resolves
+    # to the module already mapped.
+    import ctypes
+    for root in list(getattr(__import__("nvidia"), "__path__", [])):
+        for dll in sorted(Path(root).glob("*/bin/*.dll")):
+            if dll.name.startswith(("cudart", "cublas", "cudnn", "nvrtc")):
+                try:
+                    _DLL_DIRS.append(ctypes.WinDLL(str(dll)))
+                except Exception:
+                    pass
+
+
+_add_cuda_dlls()
 
 
 def available() -> bool:
@@ -68,26 +123,6 @@ def device() -> tuple[str, str]:
     except Exception:
         pass
     return "cpu", "int8"
-
-
-def _add_cuda_dlls():
-    """Put the pip-installed CUDA libraries on the DLL search path (Windows).
-
-    CTranslate2 needs cuBLAS and cuDNN at run time but does not ship them.  They arrive as
-    the nvidia-* wheels inside site-packages, which Windows does not search by default, so
-    without this the GPU is detected and then every call fails with
-    "Library cublas64_12.dll is not found".
-    """
-    if not hasattr(os, "add_dll_directory"):
-        return
-    try:
-        import nvidia
-        for sub in Path(nvidia.__file__).parent.iterdir():
-            bin_dir = sub / "bin"
-            if bin_dir.is_dir():
-                os.add_dll_directory(str(bin_dir))
-    except Exception:
-        pass
 
 
 def model():
