@@ -176,6 +176,7 @@ CASE_ACTIONS = {
     "/enhance": {"admin", "expert", "io"},
     "/describe": {"admin", "expert", "io"},
     "/describe-all": {"admin", "expert", "io"},
+    "/carve": {"admin", "expert"},
 }
 # reviewing: experts and admins decide on links; officers may also decide on findings
 REVIEW = {"findings": {"admin", "expert", "io"}, "links": {"admin", "expert"}}
@@ -190,6 +191,8 @@ def allowed(method: str, path: str, role: str) -> bool:
     if path.startswith("/api/cases/") and not path.startswith(("/api/cases/demo", "/api/cases/upload")):
         if "/claims/" in path:
             return role in ALL
+        if "/signed-certificate/" in path:  # upload of a DSC-signed §63 certificate
+            return role in {"admin", "expert", "io"}
         if path.endswith("/review"):
             kind = "links" if "/links/" in path else "findings"
             return role in REVIEW[kind]

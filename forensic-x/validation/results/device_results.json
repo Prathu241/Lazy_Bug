@@ -1,0 +1,278 @@
+{
+  "runs": {
+    "NTFS": {
+      "when": "2026-12-23T02:21:53+00:00",
+      "disk": "\\\\.\\PhysicalDrive1",
+      "volume": "D",
+      "kind": "Windows-attached fixed VHD (virtual disk), read-only attach",
+      "checks": [
+        {
+          "name": "NTFS: running as Administrator",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "name": "NTFS: whole-disk acquisition accepted",
+          "passed": true,
+          "detail": "{\"id\":\"735f0bf3a384\"}"
+        },
+        {
+          "name": "NTFS: whole disk VERIFIED",
+          "passed": true,
+          "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+        },
+        {
+          "name": "NTFS: every sector read (524,288)",
+          "passed": true,
+          "detail": [
+            524288,
+            524288
+          ]
+        },
+        {
+          "name": "NTFS: disk image SHA-256 == VHD disk bytes SHA-256 (independent)",
+          "passed": true,
+          "detail": {
+            "image": "e5215d84c11102ee2122aa0ea7adf61f4e33185fa0c33f08a67626438bc49701",
+            "vhd": "e5215d84c11102ee2122aa0ea7adf61f4e33185fa0c33f08a67626438bc49701"
+          }
+        },
+        {
+          "name": "NTFS: partition boundary matches Windows (offset 65536)",
+          "passed": true,
+          "detail": [
+            [
+              128,
+              522112
+            ]
+          ]
+        },
+        {
+          "name": "NTFS: filesystem recognised",
+          "passed": true,
+          "detail": "NTFS_DETECT"
+        },
+        {
+          "name": "NTFS: volume acquisition accepted",
+          "passed": true,
+          "detail": "{\"id\":\"2645378480e8\"}"
+        },
+        {
+          "name": "NTFS: volume VERIFIED",
+          "passed": true,
+          "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+        },
+        {
+          "name": "NTFS: volume image == VHD bytes at the partition boundary",
+          "passed": true,
+          "detail": {
+            "image": "6e83cf55a2153c7b12d9ad06344e1e743b4f1994a1f4e94ba743708626fcc51b",
+            "vhd_slice": "6e83cf55a2153c7b12d9ad06344e1e743b4f1994a1f4e94ba743708626fcc51b",
+            "bytes": 267321344,
+            "partition_size": 267321344
+          }
+        },
+        {
+          "name": "NTFS: unreadable sectors on device -> NOT VERIFIED, recorded",
+          "passed": true,
+          "detail": "NOT VERIFIED"
+        },
+        {
+          "name": "NTFS: interrupted device acquisition -> INCOMPLETE",
+          "passed": true,
+          "detail": "INCOMPLETE"
+        },
+        {
+          "name": "NTFS: VHD unchanged by imaging (read-only attach)",
+          "passed": true,
+          "detail": ""
+        }
+      ],
+      "raw_image": "windows_ntfs.img",
+      "disk_sha256": "e5215d84c11102ee2122aa0ea7adf61f4e33185fa0c33f08a67626438bc49701"
+    },
+    "exFAT": {
+      "when": "2026-12-23T02:22:19+00:00",
+      "disk": "\\\\.\\PhysicalDrive1",
+      "volume": "D",
+      "kind": "Windows-attached fixed VHD (virtual disk), read-only attach",
+      "checks": [
+        {
+          "name": "exFAT: running as Administrator",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "name": "exFAT: whole-disk acquisition accepted",
+          "passed": true,
+          "detail": "{\"id\":\"0fe318b5cef3\"}"
+        },
+        {
+          "name": "exFAT: whole disk VERIFIED",
+          "passed": true,
+          "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+        },
+        {
+          "name": "exFAT: every sector read (524,288)",
+          "passed": true,
+          "detail": [
+            524288,
+            524288
+          ]
+        },
+        {
+          "name": "exFAT: disk image SHA-256 == VHD disk bytes SHA-256 (independent)",
+          "passed": true,
+          "detail": {
+            "image": "715daf8559bb19569e15a3bce7896884ec7e527ae7cff92e487d9d248e35a2c7",
+            "vhd": "715daf8559bb19569e15a3bce7896884ec7e527ae7cff92e487d9d248e35a2c7"
+          }
+        },
+        {
+          "name": "exFAT: partition boundary matches Windows (offset 65536)",
+          "passed": true,
+          "detail": [
+            [
+              128,
+              522112
+            ]
+          ]
+        },
+        {
+          "name": "exFAT: filesystem recognised",
+          "passed": true,
+          "detail": "EXFAT"
+        },
+        {
+          "name": "exFAT: volume acquisition accepted",
+          "passed": true,
+          "detail": "{\"id\":\"0429154853fc\"}"
+        },
+        {
+          "name": "exFAT: volume VERIFIED",
+          "passed": true,
+          "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+        },
+        {
+          "name": "exFAT: volume image == VHD bytes at the partition boundary",
+          "passed": true,
+          "detail": {
+            "image": "cde220ccb68bc5769e9c3ed663d86a92abe1a9116e7573174a7d1a89c00c2d2e",
+            "vhd_slice": "cde220ccb68bc5769e9c3ed663d86a92abe1a9116e7573174a7d1a89c00c2d2e",
+            "bytes": 267321344,
+            "partition_size": 267321344
+          }
+        },
+        {
+          "name": "exFAT: unreadable sectors on device -> NOT VERIFIED, recorded",
+          "passed": true,
+          "detail": "NOT VERIFIED"
+        },
+        {
+          "name": "exFAT: interrupted device acquisition -> INCOMPLETE",
+          "passed": true,
+          "detail": "INCOMPLETE"
+        },
+        {
+          "name": "exFAT: VHD unchanged by imaging (read-only attach)",
+          "passed": true,
+          "detail": ""
+        }
+      ],
+      "raw_image": "windows_exfat.img",
+      "disk_sha256": "715daf8559bb19569e15a3bce7896884ec7e527ae7cff92e487d9d248e35a2c7"
+    },
+    "FAT32": {
+      "when": "2026-12-23T02:22:45+00:00",
+      "disk": "\\\\.\\PhysicalDrive1",
+      "volume": "D",
+      "kind": "Windows-attached fixed VHD (virtual disk), read-only attach",
+      "checks": [
+        {
+          "name": "FAT32: running as Administrator",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "name": "FAT32: whole-disk acquisition accepted",
+          "passed": true,
+          "detail": "{\"id\":\"136ab287882a\"}"
+        },
+        {
+          "name": "FAT32: whole disk VERIFIED",
+          "passed": true,
+          "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+        },
+        {
+          "name": "FAT32: every sector read (524,288)",
+          "passed": true,
+          "detail": [
+            524288,
+            524288
+          ]
+        },
+        {
+          "name": "FAT32: disk image SHA-256 == VHD disk bytes SHA-256 (independent)",
+          "passed": true,
+          "detail": {
+            "image": "296b61005c3523fecbab88523cfd41ac073b4c37e923e9e232583631419bbbf5",
+            "vhd": "296b61005c3523fecbab88523cfd41ac073b4c37e923e9e232583631419bbbf5"
+          }
+        },
+        {
+          "name": "FAT32: partition boundary matches Windows (offset 65536)",
+          "passed": true,
+          "detail": [
+            [
+              128,
+              522112
+            ]
+          ]
+        },
+        {
+          "name": "FAT32: filesystem recognised",
+          "passed": true,
+          "detail": "FAT32"
+        },
+        {
+          "name": "FAT32: volume acquisition accepted",
+          "passed": true,
+          "detail": "{\"id\":\"95911ca98c54\"}"
+        },
+        {
+          "name": "FAT32: volume VERIFIED",
+          "passed": true,
+          "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+        },
+        {
+          "name": "FAT32: volume image == VHD bytes at the partition boundary",
+          "passed": true,
+          "detail": {
+            "image": "bbdc443a42374664c7c6f39ed3cfe71a3ec457f83c2632aec7571480bda37b01",
+            "vhd_slice": "bbdc443a42374664c7c6f39ed3cfe71a3ec457f83c2632aec7571480bda37b01",
+            "bytes": 267321344,
+            "partition_size": 267321344
+          }
+        },
+        {
+          "name": "FAT32: unreadable sectors on device -> NOT VERIFIED, recorded",
+          "passed": true,
+          "detail": "NOT VERIFIED"
+        },
+        {
+          "name": "FAT32: interrupted device acquisition -> INCOMPLETE",
+          "passed": true,
+          "detail": "INCOMPLETE"
+        },
+        {
+          "name": "FAT32: VHD unchanged by imaging (read-only attach)",
+          "passed": true,
+          "detail": ""
+        }
+      ],
+      "raw_image": "windows_fat32.img",
+      "disk_sha256": "296b61005c3523fecbab88523cfd41ac073b4c37e923e9e232583631419bbbf5"
+    }
+  },
+  "finished": "2026-12-23T02:22:45+00:00"
+}

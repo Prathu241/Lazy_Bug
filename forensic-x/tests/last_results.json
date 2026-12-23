@@ -1,0 +1,287 @@
+[
+ {
+  "check": "1 valid image: acquisition VERIFIED",
+  "pass": true,
+  "detail": "VERIFIED"
+ },
+ {
+  "check": "1 image SHA-256 == source SHA-256 == known file hash",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "1 all sectors processed, no errors",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "1 image stored read-only",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "2 MBR partition table + FAT16 partition at sector 2048",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "2 every existing file listed",
+  "pass": true,
+  "detail": "['$FAT1', '$FAT2', '$MBR', '$ORPHANFILES', 'CHART.PNG', 'DOCS', 'DOCS/ARCHIVE.ZIP', 'DOCS/NOTES.TXT', 'NEWFILE.BIN', 'PHOTO1.JPG', 'README.TXT', 'REPORT.PDF']"
+ },
+ {
+  "check": "2 deleted entries listed from metadata",
+  "pass": true,
+  "detail": "3"
+ },
+ {
+  "check": "2 analysis did not change the image",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "3 deleted DELETED1.JPG recovered at its true offset with its true size",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "3 deleted DELETED2.JPG recovered at its true offset with its true size",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "4 JPEG in unallocated space outside the partition recovered",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "3 partly overwritten deleted JPEG NOT claimed as recovered",
+  "pass": true,
+  "detail": "SIGNATURE ONLY"
+ },
+ {
+  "check": "4 allocated files are not carved (unallocated only)",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "4 carving did not change the image",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "4 recovered files stored outside the evidence folder",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "4 no filesystem: whole image scanned, PNG among random data recovered",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "8 header/footer carver alone cannot recover the fragmented JPEG",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "8 fragmented JPEG reconstructed byte-exact (SHA-256 matches original)",
+  "pass": true,
+  "detail": "RECONSTRUCTED"
+ },
+ {
+  "check": "8 JPEG fragments located at their true offsets and lengths",
+  "pass": true,
+  "detail": "[{'offset': 40960, 'length': 16384}, {'offset': 94208, 'length': 15011}]"
+ },
+ {
+  "check": "8 JPEG confidence score >= 80 with breakdown",
+  "pass": true,
+  "detail": "{'score': 94, 'breakdown': {'decoder': 40.0, 'structure': 25.0, 'classifier': 19.9, 'fragmentation': 9.0}}"
+ },
+ {
+  "check": "8 fragmented PNG reconstructed byte-exact (SHA-256 matches original)",
+  "pass": true,
+  "detail": "RECONSTRUCTED"
+ },
+ {
+  "check": "8 PNG fragments located at their true offsets and lengths",
+  "pass": true,
+  "detail": "[{'offset': 327680, 'length': 20480}, {'offset': 401408, 'length': 30172}]"
+ },
+ {
+  "check": "8 PNG confidence score >= 80 with breakdown",
+  "pass": true,
+  "detail": "{'score': 92, 'breakdown': {'decoder': 40.0, 'structure': 25.0, 'classifier': 18.4, 'fragmentation': 9.0}}"
+ },
+ {
+  "check": "9 headerless JPEG fragments detected (no header present)",
+  "pass": true,
+  "detail": "[696320, 720896, 819200]"
+ },
+ {
+  "check": "9 the two JPEG fragments associated as possibly one file",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "9 headerless text fragment detected",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "9 random filler never claimed as a file fragment",
+  "pass": true,
+  "detail": "[696320, 720896, 819200]"
+ },
+ {
+  "check": "9 fragment analysis did not change the image",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "9 classifier recorded (FragNet used unchanged or fallback named)",
+  "pass": true,
+  "detail": "FragNet (TraceSure, unchanged)"
+ },
+ {
+  "check": "8 overwritten BROKEN.JPG is NOT reconstructed",
+  "pass": true,
+  "detail": "[]"
+ },
+ {
+  "check": "10 timeline has filesystem times of deleted files",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "10 timeline includes custody events and is in time order",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "10 EXIF capture time of the reconstructed photo on the timeline",
+  "pass": true,
+  "detail": "[{'ts': '2026-11-13T21:47:05', 'source': 'exif', 'event': 'photo taken', 'item': 'reconstructed jpeg @ 0xa000', 'note': '', 'deleted': True, 'clock': 'camera clock (unverified)'}]"
+ },
+ {
+  "check": "10 every timeline event names its clock source",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "11 folder copy: VERIFIED, every file copied byte-for-byte",
+  "pass": true,
+  "detail": "All 3 files copied byte-for-byte; source, copy and re-read hashes match."
+ },
+ {
+  "check": "11 copies identical to originals and stored in the chosen folder",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "11 source folder unchanged",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "11 copies re-verify as MATCH",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "11 output inside the source refused",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "safety: whole-volume imaging refused without confirmation",
+  "pass": true,
+  "detail": "Physical-device acquisition needs explicit confirmation."
+ },
+ {
+  "check": "5 damaged source: NOT VERIFIED (never VERIFIED)",
+  "pass": true,
+  "detail": "NOT VERIFIED"
+ },
+ {
+  "check": "5 every unreadable sector recorded",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "5 source hash withheld, image still full size",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "5 unreadable sectors zero-filled, neighbours intact",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "6 interrupted acquisition: INCOMPLETE, not verified",
+  "pass": true,
+  "detail": "INCOMPLETE"
+ },
+ {
+  "check": "6 bytes acquired recorded correctly",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "7 altered image detected: MISMATCH",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "7 changed chunk located (chunk 3)",
+  "pass": true,
+  "detail": "[{'chunk': 3, 'offset': 3145728, 'length': 1048576}]"
+ },
+ {
+  "check": "7 untouched image re-verifies as MATCH",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "safety: physical device refused without confirmation",
+  "pass": true,
+  "detail": "Physical-device acquisition needs explicit confirmation."
+ },
+ {
+  "check": "safety: missing source refused",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "safety: output == source refused",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "safety: existing output never overwritten",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "original test images unchanged after every test",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "chain of custody intact",
+  "pass": true,
+  "detail": "{'intact': True, 'events': 28, 'head': 'd06aebe4bd8b451dc2c4ad46d08f40926bbee6be9c3e5e184df4acdd2463df3d'}"
+ },
+ {
+  "check": "chain of custody is append-only (delete refused)",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "acquisition report renders",
+  "pass": true,
+  "detail": ""
+ }
+]

@@ -1,5 +1,5 @@
 {
-  "pinned_at": "2026-12-22T13:04:25+00:00",
+  "pinned_at": "2026-12-22T18:50:08+00:00",
   "ocr": {
     "ch_PP-OCRv4_det_infer.onnx": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
     "ch_PP-OCRv4_rec_infer.onnx": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
@@ -10,6 +10,7 @@
     "qwen2.5-coder:14b": "9ec8897f747e246e970bc5cfdda85d22f1123dc2e3d34978a010a75968716849"
   },
   "local": {
+    "fragnet.npz": "61058ce754f4be160edfe1dec15bacb41ec1ab4c7e77b956d90861fdcbfeb031",
     "whisper-base/model.bin": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9",
     "yolov8n.onnx": "dc936d29034b849779a4d676a09c8cbfff66024c1254366273ec1b474a08cfb1"
   }

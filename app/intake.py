@@ -13,6 +13,10 @@ from pathlib import Path
 
 MEDIA_EXT = {".dav", ".mp4", ".mkv", ".avi", ".mov", ".3gp", ".h264", ".ts", ".wav", ".mp3", ".m4a", ".amr"}
 DOC_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".csv", ".xlsx", ".xls", ".docx", ".txt"}
+# Raw forensic images: a bit-stream copy of a whole device or partition,
+# produced upstream by an imaging tool. Held as one file and never parsed
+# as a document, it is the input the carver works on.
+IMAGE_EXT = {".img", ".dd", ".raw", ".e01", ".001", ".bin"}
 CHUNK = 4 * 1024 * 1024
 
 
@@ -22,6 +26,8 @@ def classify(path: Path) -> str | None:
         return "media"
     if ext in DOC_EXT:
         return "document"
+    if ext in IMAGE_EXT:
+        return "image"
     return None
 
 

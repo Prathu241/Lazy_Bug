@@ -1,0 +1,1285 @@
+{
+  "run_at": "2026-12-23T02:26:23+00:00",
+  "host": "ZENCHO",
+  "filesystems": {
+    "FAT16 (synthetic)": {
+      "status": "PASS",
+      "detected_as": "FAT16",
+      "partition_start": 2048,
+      "files_listed": 11,
+      "deleted_listed": 3,
+      "deleted_expected": 3
+    },
+    "FAT32 (synthetic)": {
+      "status": "PASS",
+      "detected_as": "FAT32",
+      "partition_start": 2048,
+      "files_listed": 20,
+      "deleted_listed": 10,
+      "deleted_expected": 10
+    },
+    "EXT4 (mke2fs 1.47.2 (1-Jan-2025))": {
+      "status": "PASS",
+      "detected_as": "EXT4",
+      "partition_start": 2048,
+      "files_listed": 11,
+      "deleted_listed": 3,
+      "deleted_expected": 3
+    },
+    "NTFS (formatted by Windows)": {
+      "status": "PASS",
+      "detected_as": "NTFS",
+      "partition_start": 128,
+      "files_listed": 12,
+      "deleted_listed": 3,
+      "deleted_expected": 3
+    },
+    "exFAT (formatted by Windows)": {
+      "status": "PASS",
+      "detected_as": "EXFAT",
+      "partition_start": 128,
+      "files_listed": 14,
+      "deleted_listed": 3,
+      "deleted_expected": 3
+    },
+    "FAT32 (formatted by Windows)": {
+      "status": "PASS",
+      "detected_as": "FAT32",
+      "partition_start": 128,
+      "files_listed": 14,
+      "deleted_listed": 3,
+      "deleted_expected": 3
+    }
+  },
+  "acquisition": {
+    "verified_hash": "e4d391a9ecbcbd962dd7f8d00ce26f411943abb86c19bfaac598355ea2aa3331",
+    "sectors": 589824,
+    "chunks": 288
+  },
+  "integrity": {
+    "chunk_detection": true
+  },
+  "recovery": {
+    "expected_recoverable": 7,
+    "recovered_exact": 7,
+    "recall": 1.0,
+    "claims": 7,
+    "false_claims": 0,
+    "precision": 1.0,
+    "signature_only": 4,
+    "rows": [
+      {
+        "file": "DEL_JPG1.JPG",
+        "type": "jpg",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "DEL_DOC.PDF",
+        "type": "pdf",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "DEL_PNG.PNG",
+        "type": "png",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "DEL_ARCH.ZIP",
+        "type": "zip",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "DEL_JPG2.JPG",
+        "type": "jpg",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "FRAG_JPG.JPG",
+        "type": "jpg",
+        "expected": "reconstructed (2 fragments)",
+        "result": "RECONSTRUCTED byte-exact"
+      },
+      {
+        "file": "FRAG_PNG.PNG",
+        "type": "png",
+        "expected": "reconstructed (2 fragments)",
+        "result": "RECONSTRUCTED byte-exact"
+      },
+      {
+        "file": "BROKEN.JPG",
+        "type": "jpg",
+        "expected": "NOT recoverable",
+        "result": "correctly not claimed"
+      },
+      {
+        "file": "FAKE.JPG",
+        "type": "jpg",
+        "expected": "NOT recoverable",
+        "result": "correctly not claimed"
+      },
+      {
+        "file": "ext4:del_photo.jpg",
+        "type": "jpg",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "ext4:del_doc.pdf",
+        "type": "pdf",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      },
+      {
+        "file": "ext4:del_arch.zip",
+        "type": "zip",
+        "expected": "recovered (contiguous)",
+        "result": "RECOVERED byte-exact"
+      }
+    ],
+    "ext4_recovered": 3
+  },
+  "security_findings": [
+    {
+      "id": "SEC-1",
+      "severity": "High",
+      "status": "FIXED",
+      "title": "API accepted any Host and Origin header",
+      "detail": "Before v2.5 a web page using DNS rebinding could reach the API on 127.0.0.1 and start acquisitions of arbitrary local files, then download carved content. Now requests must be addressed to 127.0.0.1/localhost and come from the same origin; non-JSON writes are refused."
+    },
+    {
+      "id": "SEC-2",
+      "severity": "Medium",
+      "status": "FIXED",
+      "title": "Stored image hash could be edited in the database without detection",
+      "detail": "Re-verification compared the image only with the hash in the database, so an attacker with file access could replace both. It now also checks the hash written into the hash-chained custody log at acquisition time."
+    },
+    {
+      "id": "SEC-3",
+      "severity": "Medium",
+      "status": "FIXED",
+      "title": "A crash left acquisitions marked 'running' forever",
+      "detail": "At start-up such rows are now marked INCOMPLETE with a custody event."
+    },
+    {
+      "id": "SEC-6",
+      "severity": "Medium",
+      "status": "FIXED",
+      "title": "Zero-byte source accepted as VERIFIED evidence; carving it crashed",
+      "detail": "An empty image file was 'verified' (empty hash) and carving/fragment analysis raised an exception. Empty sources are now refused and the carver handles empty images."
+    },
+    {
+      "id": "SEC-4",
+      "severity": "Low",
+      "status": "OPEN (by design)",
+      "title": "No user login; any program running as this Windows user can call the API",
+      "detail": "FORENSIC-X listens on 127.0.0.1 only. Run it on a dedicated, access-controlled examination workstation."
+    },
+    {
+      "id": "SEC-5",
+      "severity": "Low",
+      "status": "OPEN (documented)",
+      "title": "A user with write access to the data folder can rewrite the whole custody chain consistently",
+      "detail": "Edits are detected unless every later hash is recomputed. Export the custody head hash with each report (it is shown on the dashboard) and keep it outside the workstation."
+    }
+  ],
+  "tools": {
+    "The Sleuth Kit (fls/mmls)": {
+      "status": "NOT RUN",
+      "reason": "not installed in WSL: sudo apt install sleuthkit"
+    },
+    "PhotoRec": {
+      "status": "NOT RUN",
+      "reason": "not installed in WSL: sudo apt install testdisk"
+    },
+    "Autopsy": {
+      "status": "NOT RUN",
+      "reason": "GUI application, not installed on this workstation; comparison not performed"
+    },
+    "Guymager": {
+      "status": "NOT RUN",
+      "reason": "GUI application, not installed on this workstation; comparison not performed"
+    }
+  },
+  "devices": {
+    "status": "RUN",
+    "kinds": {
+      "NTFS": "Windows-attached fixed VHD (virtual disk), read-only attach",
+      "exFAT": "Windows-attached fixed VHD (virtual disk), read-only attach",
+      "FAT32": "Windows-attached fixed VHD (virtual disk), read-only attach"
+    }
+  },
+  "physical_hardware_tested": false,
+  "suites": {
+    "Existing test-suite": [
+      {
+        "name": "1 valid image: acquisition VERIFIED",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "1 image SHA-256 == source SHA-256 == known file hash",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "1 all sectors processed, no errors",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "1 image stored read-only",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "2 MBR partition table + FAT16 partition at sector 2048",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "2 every existing file listed",
+        "status": "PASS",
+        "detail": "['$FAT1', '$FAT2', '$MBR', '$ORPHANFILES', 'CHART.PNG', 'DOCS', 'DOCS/ARCHIVE.ZIP', 'DOCS/NOTES.TXT', 'NEWFILE.BIN', 'PHOTO1.JPG', 'README.TXT', 'REPORT.PDF']"
+      },
+      {
+        "name": "2 deleted entries listed from metadata",
+        "status": "PASS",
+        "detail": "3"
+      },
+      {
+        "name": "2 analysis did not change the image",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "3 deleted DELETED1.JPG recovered at its true offset with its true size",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "3 deleted DELETED2.JPG recovered at its true offset with its true size",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "4 JPEG in unallocated space outside the partition recovered",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "3 partly overwritten deleted JPEG NOT claimed as recovered",
+        "status": "PASS",
+        "detail": "SIGNATURE ONLY"
+      },
+      {
+        "name": "4 allocated files are not carved (unallocated only)",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "4 carving did not change the image",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "4 recovered files stored outside the evidence folder",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "4 no filesystem: whole image scanned, PNG among random data recovered",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "8 header/footer carver alone cannot recover the fragmented JPEG",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "8 fragmented JPEG reconstructed byte-exact (SHA-256 matches original)",
+        "status": "PASS",
+        "detail": "RECONSTRUCTED"
+      },
+      {
+        "name": "8 JPEG fragments located at their true offsets and lengths",
+        "status": "PASS",
+        "detail": "[{'offset': 40960, 'length': 16384}, {'offset': 94208, 'length': 15011}]"
+      },
+      {
+        "name": "8 JPEG confidence score >= 80 with breakdown",
+        "status": "PASS",
+        "detail": "{'score': 94, 'breakdown': {'decoder': 40.0, 'structure': 25.0, 'classifier': 19.9, 'fragmentation': 9.0}}"
+      },
+      {
+        "name": "8 fragmented PNG reconstructed byte-exact (SHA-256 matches original)",
+        "status": "PASS",
+        "detail": "RECONSTRUCTED"
+      },
+      {
+        "name": "8 PNG fragments located at their true offsets and lengths",
+        "status": "PASS",
+        "detail": "[{'offset': 327680, 'length': 20480}, {'offset': 401408, 'length': 30172}]"
+      },
+      {
+        "name": "8 PNG confidence score >= 80 with breakdown",
+        "status": "PASS",
+        "detail": "{'score': 92, 'breakdown': {'decoder': 40.0, 'structure': 25.0, 'classifier': 18.4, 'fragmentation': 9.0}}"
+      },
+      {
+        "name": "9 headerless JPEG fragments detected (no header present)",
+        "status": "PASS",
+        "detail": "[696320, 720896, 819200]"
+      },
+      {
+        "name": "9 the two JPEG fragments associated as possibly one file",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "9 headerless text fragment detected",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "9 random filler never claimed as a file fragment",
+        "status": "PASS",
+        "detail": "[696320, 720896, 819200]"
+      },
+      {
+        "name": "9 fragment analysis did not change the image",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "9 classifier recorded (FragNet used unchanged or fallback named)",
+        "status": "PASS",
+        "detail": "FragNet (TraceSure, unchanged)"
+      },
+      {
+        "name": "8 overwritten BROKEN.JPG is NOT reconstructed",
+        "status": "PASS",
+        "detail": "[]"
+      },
+      {
+        "name": "10 timeline has filesystem times of deleted files",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "10 timeline includes custody events and is in time order",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "10 EXIF capture time of the reconstructed photo on the timeline",
+        "status": "PASS",
+        "detail": "[{'ts': '2026-11-13T21:47:05', 'source': 'exif', 'event': 'photo taken', 'item': 'reconstructed jpeg @ 0xa000', 'note': '', 'deleted': True, 'clock': 'camera clock (unverified)'}]"
+      },
+      {
+        "name": "10 every timeline event names its clock source",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "11 folder copy: VERIFIED, every file copied byte-for-byte",
+        "status": "PASS",
+        "detail": "All 3 files copied byte-for-byte; source, copy and re-read hashes match."
+      },
+      {
+        "name": "11 copies identical to originals and stored in the chosen folder",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "11 source folder unchanged",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "11 copies re-verify as MATCH",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "11 output inside the source refused",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "safety: whole-volume imaging refused without confirmation",
+        "status": "PASS",
+        "detail": "Physical-device acquisition needs explicit confirmation."
+      },
+      {
+        "name": "5 damaged source: NOT VERIFIED (never VERIFIED)",
+        "status": "PASS",
+        "detail": "NOT VERIFIED"
+      },
+      {
+        "name": "5 every unreadable sector recorded",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "5 source hash withheld, image still full size",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "5 unreadable sectors zero-filled, neighbours intact",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "6 interrupted acquisition: INCOMPLETE, not verified",
+        "status": "PASS",
+        "detail": "INCOMPLETE"
+      },
+      {
+        "name": "6 bytes acquired recorded correctly",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "7 altered image detected: MISMATCH",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "7 changed chunk located (chunk 3)",
+        "status": "PASS",
+        "detail": "[{'chunk': 3, 'offset': 3145728, 'length': 1048576}]"
+      },
+      {
+        "name": "7 untouched image re-verifies as MATCH",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "safety: physical device refused without confirmation",
+        "status": "PASS",
+        "detail": "Physical-device acquisition needs explicit confirmation."
+      },
+      {
+        "name": "safety: missing source refused",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "safety: output == source refused",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "safety: existing output never overwritten",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "original test images unchanged after every test",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "chain of custody intact",
+        "status": "PASS",
+        "detail": "{'intact': True, 'events': 28, 'head': 'd06aebe4bd8b451dc2c4ad46d08f40926bbee6be9c3e5e184df4acdd2463df3d'}"
+      },
+      {
+        "name": "chain of custody is append-only (delete refused)",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "acquisition report renders",
+        "status": "PASS",
+        "detail": ""
+      }
+    ],
+    "Filesystem compatibility": [
+      {
+        "name": "FAT16 (synthetic): acquisition VERIFIED, image hash == source file hash",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "FAT16 (synthetic): filesystem type detected as FAT16",
+        "status": "PASS",
+        "detail": "FAT16"
+      },
+      {
+        "name": "FAT16 (synthetic): partition starts at sector 2048",
+        "status": "PASS",
+        "detail": 2048
+      },
+      {
+        "name": "FAT16 (synthetic): all 6 existing files listed",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "FAT16 (synthetic): deleted entries listed (3 found, 3 deleted)",
+        "status": "PASS",
+        "detail": 3
+      },
+      {
+        "name": "FAT32 (synthetic): acquisition VERIFIED, image hash == source file hash",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "FAT32 (synthetic): filesystem type detected as FAT32",
+        "status": "PASS",
+        "detail": "FAT32"
+      },
+      {
+        "name": "FAT32 (synthetic): partition starts at sector 2048",
+        "status": "PASS",
+        "detail": 2048
+      },
+      {
+        "name": "FAT32 (synthetic): all 9 existing files listed",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "FAT32 (synthetic): existing file contents read back byte-exact (TSK vs ground truth)",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "FAT32 (synthetic): deleted entries listed (10 found, 10 deleted)",
+        "status": "PASS",
+        "detail": 10
+      },
+      {
+        "name": "EXT4 (mke2fs 1.47.2 (1-Jan-2025)): acquisition VERIFIED, image hash == source file hash",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "EXT4 (mke2fs 1.47.2 (1-Jan-2025)): filesystem type detected as EXT4",
+        "status": "PASS",
+        "detail": "EXT4"
+      },
+      {
+        "name": "EXT4 (mke2fs 1.47.2 (1-Jan-2025)): partition starts at sector 2048",
+        "status": "PASS",
+        "detail": 2048
+      },
+      {
+        "name": "EXT4 (mke2fs 1.47.2 (1-Jan-2025)): all 6 existing files listed",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "EXT4 (mke2fs 1.47.2 (1-Jan-2025)): existing file contents read back byte-exact (TSK vs ground truth)",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "EXT4 (mke2fs 1.47.2 (1-Jan-2025)): deleted entries listed (3 found, 3 deleted)",
+        "status": "PASS",
+        "detail": 3
+      },
+      {
+        "name": "NTFS (formatted by Windows): acquisition VERIFIED, image hash == source file hash",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "NTFS (formatted by Windows): filesystem type detected as NTFS",
+        "status": "PASS",
+        "detail": "NTFS"
+      },
+      {
+        "name": "NTFS (formatted by Windows): partition starts at sector 128",
+        "status": "PASS",
+        "detail": 128
+      },
+      {
+        "name": "NTFS (formatted by Windows): all 6 existing files listed",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "NTFS (formatted by Windows): existing file contents read back byte-exact (TSK vs ground truth)",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "NTFS (formatted by Windows): deleted entries listed (3 found, 3 deleted)",
+        "status": "PASS",
+        "detail": 3
+      },
+      {
+        "name": "exFAT (formatted by Windows): acquisition VERIFIED, image hash == source file hash",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "exFAT (formatted by Windows): filesystem type detected as EXFAT",
+        "status": "PASS",
+        "detail": "EXFAT"
+      },
+      {
+        "name": "exFAT (formatted by Windows): partition starts at sector 128",
+        "status": "PASS",
+        "detail": 128
+      },
+      {
+        "name": "exFAT (formatted by Windows): all 6 existing files listed",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "exFAT (formatted by Windows): existing file contents read back byte-exact (TSK vs ground truth)",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "exFAT (formatted by Windows): deleted entries listed (3 found, 3 deleted)",
+        "status": "PASS",
+        "detail": 3
+      },
+      {
+        "name": "FAT32 (formatted by Windows): acquisition VERIFIED, image hash == source file hash",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "FAT32 (formatted by Windows): filesystem type detected as FAT32",
+        "status": "PASS",
+        "detail": "FAT32"
+      },
+      {
+        "name": "FAT32 (formatted by Windows): partition starts at sector 128",
+        "status": "PASS",
+        "detail": 128
+      },
+      {
+        "name": "FAT32 (formatted by Windows): all 6 existing files listed",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "FAT32 (formatted by Windows): existing file contents read back byte-exact (TSK vs ground truth)",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "FAT32 (formatted by Windows): deleted entries listed (3 found, 3 deleted)",
+        "status": "PASS",
+        "detail": 3
+      }
+    ],
+    "Acquisition validation": [
+      {
+        "name": "sector-by-sector: every sector read",
+        "status": "PASS",
+        "detail": [
+          589824,
+          589824
+        ]
+      },
+      {
+        "name": "source SHA-256 == image SHA-256 == re-read SHA-256 == independent file hash",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "per-chunk hashes recorded and equal (source == image)",
+        "status": "PASS",
+        "detail": 288
+      },
+      {
+        "name": "odd-length source (not a multiple of 512): exact byte count, VERIFIED",
+        "status": "PASS",
+        "detail": "VERIFIED"
+      },
+      {
+        "name": "zero-byte source: refused, never reported as VERIFIED evidence",
+        "status": "PASS",
+        "detail": {
+          "status": "REFUSED",
+          "detail": "Source is empty (0 bytes): C:\\Users\\PRATHAM\\IMP\\Lazy_Bug\\tracesure\\forensic-x\\validation\\test_images\\malformed\\zero_bytes.img. There is nothing to acquire."
+        }
+      },
+      {
+        "name": "unreadable sectors: NOT VERIFIED, each recorded, zero-filled, neighbours intact",
+        "status": "PASS",
+        "detail": "NOT VERIFIED"
+      },
+      {
+        "name": "acquisition error report lists each unreadable sector with its error",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "interrupted acquisition: INCOMPLETE with exact byte count, no source hash",
+        "status": "PASS",
+        "detail": "INCOMPLETE"
+      },
+      {
+        "name": "source modified during acquisition: detected (MISMATCH, not VERIFIED)",
+        "status": "PASS",
+        "detail": "Hashes do not agree: source changed during acquisition."
+      },
+      {
+        "name": "crash during acquisition: found 'running' at start-up -> INCOMPLETE + custody event",
+        "status": "PASS",
+        "detail": null
+      }
+    ],
+    "Integrity verification": [
+      {
+        "name": "untouched evidence image re-verifies as MATCH",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "single-bit changes in two places: MISMATCH, exactly chunks 5 and 200 identified",
+        "status": "PASS",
+        "detail": [
+          5,
+          200
+        ]
+      },
+      {
+        "name": "bytes appended to evidence image: MISMATCH with size difference",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "truncated evidence image: MISMATCH (last chunk, negative size difference)",
+        "status": "PASS",
+        "detail": -4096
+      },
+      {
+        "name": "deleted evidence image: MISSING",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "database record tampered (stored hash replaced): detected against the custody chain",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "custody edit blocked by trigger; forced edit (trigger dropped) detected by hash chain",
+        "status": "PASS",
+        "detail": {
+          "intact": false,
+          "events": 47,
+          "broken_at": 3
+        }
+      }
+    ],
+    "Recovery accuracy": [
+      {
+        "name": "deleted JPG DEL_JPG1.JPG: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "deleted PDF DEL_DOC.PDF: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "deleted PNG DEL_PNG.PNG: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "deleted ZIP DEL_ARCH.ZIP: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "deleted JPG DEL_JPG2.JPG: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "fragmented deleted JPG FRAG_JPG.JPG: reconstructed byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "fragmented deleted PNG FRAG_PNG.PNG: reconstructed byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "BROKEN.JPG: not claimed as recovered",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "FAKE.JPG: not claimed as recovered",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "no recovered/reconstructed file outside the ground truth (precision)",
+        "status": "PASS",
+        "detail": []
+      },
+      {
+        "name": "signature-only detections are listed but never counted as recovered",
+        "status": "PASS",
+        "detail": 4
+      },
+      {
+        "name": "existing (allocated) files are never carved",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "recovery did not change the image",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "EXT4 deleted del_photo.jpg: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "EXT4 deleted del_doc.pdf: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "EXT4 deleted del_arch.zip: recovered byte-exact",
+        "status": "PASS",
+        "detail": null
+      }
+    ],
+    "Security audit": [
+      {
+        "name": "DNS rebinding: request with a foreign Host header refused",
+        "status": "PASS",
+        "detail": 403
+      },
+      {
+        "name": "cross-site request (foreign Origin) refused",
+        "status": "PASS",
+        "detail": 403
+      },
+      {
+        "name": "form-style (text/plain) POST refused",
+        "status": "PASS",
+        "detail": 415
+      },
+      {
+        "name": "path traversal in output name contained inside the evidence folder",
+        "status": "PASS",
+        "detail": "C:\\Users\\PRATHAM\\AppData\\Local\\Temp\\fx_val_tq3sjh88\\data\\evidence\\FX-2B3285D7\\evil.img"
+      },
+      {
+        "name": "path traversal on static files refused",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "path traversal on download endpoints refused",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "existing destination never overwritten",
+        "status": "PASS",
+        "detail": 400
+      },
+      {
+        "name": "output equal to the source refused",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "device \\\\.\\PhysicalDrive0 refused without confirmation",
+        "status": "PASS",
+        "detail": "Physical-device acquisition needs explicit confirmation."
+      },
+      {
+        "name": "device \\\\.\\PhysicalDrive0 refused without write-blocker confirmation",
+        "status": "PASS",
+        "detail": "Confirm that a validated hardware write blocker is attached before imaging a physical device."
+      },
+      {
+        "name": "device \\\\.\\C: refused without confirmation",
+        "status": "PASS",
+        "detail": "Physical-device acquisition needs explicit confirmation."
+      },
+      {
+        "name": "device \\\\.\\C: refused without write-blocker confirmation",
+        "status": "PASS",
+        "detail": "Confirm that a validated hardware write blocker is attached before imaging a physical device."
+      },
+      {
+        "name": "device refused without Administrator rights",
+        "status": "PASS",
+        "detail": null
+      },
+      {
+        "name": "malformed fat32_loop.img: analysis/carving/fragments complete without crash or hang",
+        "status": "PASS",
+        "detail": {
+          "analyse": 200,
+          "carve": 200,
+          "fragments": 200
+        }
+      },
+      {
+        "name": "malformed fat32_truncated.img: analysis/carving/fragments complete without crash or hang",
+        "status": "PASS",
+        "detail": {
+          "analyse": 200,
+          "carve": 200,
+          "fragments": 200
+        }
+      },
+      {
+        "name": "malformed garbage.img: analysis/carving/fragments complete without crash or hang",
+        "status": "PASS",
+        "detail": {
+          "analyse": 200,
+          "carve": 200,
+          "fragments": 200
+        }
+      },
+      {
+        "name": "malformed garbage.img: nothing falsely recovered",
+        "status": "PASS",
+        "detail": 0
+      },
+      {
+        "name": "malformed header_storm.img: analysis/carving/fragments complete without crash or hang",
+        "status": "PASS",
+        "detail": {
+          "analyse": 200,
+          "carve": 200,
+          "fragments": 200
+        }
+      },
+      {
+        "name": "malformed header_storm.img: nothing falsely recovered",
+        "status": "PASS",
+        "detail": 0
+      },
+      {
+        "name": "malformed mbr_past_end.img: analysis/carving/fragments complete without crash or hang",
+        "status": "PASS",
+        "detail": {
+          "analyse": 200,
+          "carve": 200,
+          "fragments": 200
+        }
+      },
+      {
+        "name": "malformed zero_bytes.img: refused cleanly",
+        "status": "PASS",
+        "detail": "Source is empty (0 bytes): C:\\Users\\PRATHAM\\IMP\\Lazy_Bug\\tracesure\\forensic-x\\validation\\test_images\\malformed\\zero_bytes.img. There is nothing to acquire."
+      },
+      {
+        "name": "no source image was modified by any validation step",
+        "status": "PASS",
+        "detail": []
+      }
+    ],
+    "Tool comparison": [
+      {
+        "name": "The Sleuth Kit CLI comparison",
+        "status": "NOT RUN",
+        "detail": "not installed"
+      },
+      {
+        "name": "PhotoRec comparison",
+        "status": "NOT RUN",
+        "detail": "not installed"
+      },
+      {
+        "name": "Autopsy comparison",
+        "status": "NOT RUN",
+        "detail": "not installed"
+      },
+      {
+        "name": "Guymager comparison",
+        "status": "NOT RUN",
+        "detail": "not installed"
+      }
+    ],
+    "Device acquisition (virtual disks)": [
+      {
+        "name": "NTFS: running as Administrator",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "NTFS: whole-disk acquisition accepted",
+        "status": "PASS",
+        "detail": "{\"id\":\"735f0bf3a384\"}"
+      },
+      {
+        "name": "NTFS: whole disk VERIFIED",
+        "status": "PASS",
+        "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+      },
+      {
+        "name": "NTFS: every sector read (524,288)",
+        "status": "PASS",
+        "detail": [
+          524288,
+          524288
+        ]
+      },
+      {
+        "name": "NTFS: disk image SHA-256 == VHD disk bytes SHA-256 (independent)",
+        "status": "PASS",
+        "detail": {
+          "image": "e5215d84c11102ee2122aa0ea7adf61f4e33185fa0c33f08a67626438bc49701",
+          "vhd": "e5215d84c11102ee2122aa0ea7adf61f4e33185fa0c33f08a67626438bc49701"
+        }
+      },
+      {
+        "name": "NTFS: partition boundary matches Windows (offset 65536)",
+        "status": "PASS",
+        "detail": [
+          [
+            128,
+            522112
+          ]
+        ]
+      },
+      {
+        "name": "NTFS: filesystem recognised",
+        "status": "PASS",
+        "detail": "NTFS_DETECT"
+      },
+      {
+        "name": "NTFS: volume acquisition accepted",
+        "status": "PASS",
+        "detail": "{\"id\":\"2645378480e8\"}"
+      },
+      {
+        "name": "NTFS: volume VERIFIED",
+        "status": "PASS",
+        "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+      },
+      {
+        "name": "NTFS: volume image == VHD bytes at the partition boundary",
+        "status": "PASS",
+        "detail": {
+          "image": "6e83cf55a2153c7b12d9ad06344e1e743b4f1994a1f4e94ba743708626fcc51b",
+          "vhd_slice": "6e83cf55a2153c7b12d9ad06344e1e743b4f1994a1f4e94ba743708626fcc51b",
+          "bytes": 267321344,
+          "partition_size": 267321344
+        }
+      },
+      {
+        "name": "NTFS: unreadable sectors on device -> NOT VERIFIED, recorded",
+        "status": "PASS",
+        "detail": "NOT VERIFIED"
+      },
+      {
+        "name": "NTFS: interrupted device acquisition -> INCOMPLETE",
+        "status": "PASS",
+        "detail": "INCOMPLETE"
+      },
+      {
+        "name": "NTFS: VHD unchanged by imaging (read-only attach)",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "exFAT: running as Administrator",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "exFAT: whole-disk acquisition accepted",
+        "status": "PASS",
+        "detail": "{\"id\":\"0fe318b5cef3\"}"
+      },
+      {
+        "name": "exFAT: whole disk VERIFIED",
+        "status": "PASS",
+        "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+      },
+      {
+        "name": "exFAT: every sector read (524,288)",
+        "status": "PASS",
+        "detail": [
+          524288,
+          524288
+        ]
+      },
+      {
+        "name": "exFAT: disk image SHA-256 == VHD disk bytes SHA-256 (independent)",
+        "status": "PASS",
+        "detail": {
+          "image": "715daf8559bb19569e15a3bce7896884ec7e527ae7cff92e487d9d248e35a2c7",
+          "vhd": "715daf8559bb19569e15a3bce7896884ec7e527ae7cff92e487d9d248e35a2c7"
+        }
+      },
+      {
+        "name": "exFAT: partition boundary matches Windows (offset 65536)",
+        "status": "PASS",
+        "detail": [
+          [
+            128,
+            522112
+          ]
+        ]
+      },
+      {
+        "name": "exFAT: filesystem recognised",
+        "status": "PASS",
+        "detail": "EXFAT"
+      },
+      {
+        "name": "exFAT: volume acquisition accepted",
+        "status": "PASS",
+        "detail": "{\"id\":\"0429154853fc\"}"
+      },
+      {
+        "name": "exFAT: volume VERIFIED",
+        "status": "PASS",
+        "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+      },
+      {
+        "name": "exFAT: volume image == VHD bytes at the partition boundary",
+        "status": "PASS",
+        "detail": {
+          "image": "cde220ccb68bc5769e9c3ed663d86a92abe1a9116e7573174a7d1a89c00c2d2e",
+          "vhd_slice": "cde220ccb68bc5769e9c3ed663d86a92abe1a9116e7573174a7d1a89c00c2d2e",
+          "bytes": 267321344,
+          "partition_size": 267321344
+        }
+      },
+      {
+        "name": "exFAT: unreadable sectors on device -> NOT VERIFIED, recorded",
+        "status": "PASS",
+        "detail": "NOT VERIFIED"
+      },
+      {
+        "name": "exFAT: interrupted device acquisition -> INCOMPLETE",
+        "status": "PASS",
+        "detail": "INCOMPLETE"
+      },
+      {
+        "name": "exFAT: VHD unchanged by imaging (read-only attach)",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "FAT32: running as Administrator",
+        "status": "PASS",
+        "detail": ""
+      },
+      {
+        "name": "FAT32: whole-disk acquisition accepted",
+        "status": "PASS",
+        "detail": "{\"id\":\"136ab287882a\"}"
+      },
+      {
+        "name": "FAT32: whole disk VERIFIED",
+        "status": "PASS",
+        "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+      },
+      {
+        "name": "FAT32: every sector read (524,288)",
+        "status": "PASS",
+        "detail": [
+          524288,
+          524288
+        ]
+      },
+      {
+        "name": "FAT32: disk image SHA-256 == VHD disk bytes SHA-256 (independent)",
+        "status": "PASS",
+        "detail": {
+          "image": "296b61005c3523fecbab88523cfd41ac073b4c37e923e9e232583631419bbbf5",
+          "vhd": "296b61005c3523fecbab88523cfd41ac073b4c37e923e9e232583631419bbbf5"
+        }
+      },
+      {
+        "name": "FAT32: partition boundary matches Windows (offset 65536)",
+        "status": "PASS",
+        "detail": [
+          [
+            128,
+            522112
+          ]
+        ]
+      },
+      {
+        "name": "FAT32: filesystem recognised",
+        "status": "PASS",
+        "detail": "FAT32"
+      },
+      {
+        "name": "FAT32: volume acquisition accepted",
+        "status": "PASS",
+        "detail": "{\"id\":\"95911ca98c54\"}"
+      },
+      {
+        "name": "FAT32: volume VERIFIED",
+        "status": "PASS",
+        "detail": "Every sector was read. Image SHA-256 equals the source SHA-256, and a second read of the source gives the same hash."
+      },
+      {
+        "name": "FAT32: volume image == VHD bytes at the partition boundary",
+        "status": "PASS",
+        "detail": {
+          "image": "bbdc443a42374664c7c6f39ed3cfe71a3ec457f83c2632aec7571480bda37b01",
+          "vhd_slice": "bbdc443a42374664c7c6f39ed3cfe71a3ec457f83c2632aec7571480bda37b01",
+          "bytes": 267321344,
+          "partition_size": 267321344
+        }
+      },
+      {
+        "name": "FAT32: unreadable sectors on device -> NOT VERIFIED, recorded",
+        "status": "PASS",
+        "detail": "NOT VERIFIED"
+      },
+      {
+        "name": "FAT32: interrupted device acquisition -> INCOMPLETE",
+        "status": "PASS",
+        "detail": "INCOMPLETE"
+      },
+      {
+        "name": "FAT32: VHD unchanged by imaging (read-only attach)",
+        "status": "PASS",
+        "detail": ""
+      }
+    ]
+  },
+  "summary": {
+    "total": 190,
+    "passed": 186,
+    "failed": 0,
+    "warn": 0,
+    "not_run": 4,
+    "seconds": 159.5
+  },
+  "limitations": [
+    "No physical hardware has been tested: no USB drive, SATA/NVMe disk or hardware write blocker. Device tests use Windows-attached virtual disks (VHD) when windows_devices.ps1 has been run.",
+    "E01 output is not implemented; RAW (.img/.dd/.raw) only.",
+    "Fragment reconstruction handles JPEG and PNG in exactly two fragments, aligned to 4 KiB, within 768 KiB.",
+    "Carving recognises JPEG, PNG, PDF and ZIP only.",
+    "EXT4 deleted files: names are listed; content is recovered only by carving (TSK does not follow freed EXT4 extents).",
+    "exFAT/NTFS results depend on images formatted by Windows on this computer (run windows_devices.ps1).",
+    "Autopsy and Guymager comparisons not performed (not installed). TSK CLI and PhotoRec comparisons run only when installed in WSL.",
+    "No user authentication; listens on 127.0.0.1 only.",
+    "Not a certified forensic tool. Results are not a substitute for laboratory accreditation (e.g. ISO/IEC 17025)."
+  ]
+}

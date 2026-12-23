@@ -73,6 +73,13 @@ def build_manifest(case_id: str) -> dict:
     info = case["info"]
     exmap = {e["file_id"]: e for e in info.get("exhibits", [])}
     names = {f["id"]: f["name"] for f in files}
+    signed = {}
+    try:
+        from . import dsc
+        for r in reversed(dsc.for_case(case_id)):  # oldest first, so the latest upload per file wins
+            signed[r["file_id"]] = r
+    except Exception:
+        pass
 
     exhibits = []
     for f in files:
@@ -92,6 +99,12 @@ def build_manifest(case_id: str) -> dict:
                              "certificate_date": cd.get("cert_date"), "extraction_date": cd.get("extraction_date"),
                              "expert": cd.get("expert"), "matches_file": not any(
                                  x["rule"] in ("H1", "H2", "H3") for x in fl)} if cert else None),
+            "signed_certificate": ({"id": sc["id"], "pdf_sha256": sc["sha256"], "verdict": sc["data"]["verdict"],
+                                    "hash_matches_file": sc["data"].get("hash_matches_file"),
+                                    "signers": [{"part": x.get("part"), "name": x.get("signer"), "issuer": x.get("issuer"),
+                                                 "serial": x.get("serial"), "signed_at": x.get("signed_at"),
+                                                 "trusted": x.get("trusted")} for x in sc["data"]["signatures"]]}
+                                   if (sc := signed.get(f["id"])) else None),
             "completeness": ex.get("score"),
             "issues": [{"rule": x["rule"], "severity": x["severity"], "title": x["data"]["title"],
                         "review": x["status"], "note": x.get("note")} for x in fl],

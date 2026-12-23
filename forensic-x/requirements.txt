@@ -1,0 +1,8 @@
+# FORENSIC-X backend (Python 3.12). Shares the TraceSure virtual environment.
+fastapi
+uvicorn
+pytsk3          # The Sleuth Kit bindings: partitions, filesystems, deleted entries
+psutil
+pillow          # JPEG/PNG validation of carved files
+pymupdf         # PDF validation of carved files
+httpx           # tests only (FastAPI TestClient)

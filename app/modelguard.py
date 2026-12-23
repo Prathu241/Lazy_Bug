@@ -29,7 +29,7 @@ def _local_models() -> list[str]:
     if not MODELS.exists():
         return []
     return sorted(p.relative_to(MODELS).as_posix() for p in MODELS.rglob("*")
-                  if p.is_file() and p.suffix in (".onnx", ".bin"))
+                  if p.is_file() and p.suffix in (".onnx", ".bin", ".npz"))
 
 
 def verify_local(rel: str):

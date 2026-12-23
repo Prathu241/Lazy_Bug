@@ -13,3 +13,7 @@ yex.log
 *.enc
 *.dpapi
 initial_accounts.txt
+demo/unallocated/
+forensic-x/data/
+forensic-x/validation/test_images/
+forensic-x/validation/results/last_run.log

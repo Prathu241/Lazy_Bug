@@ -99,3 +99,12 @@ svg text{font-family:"Segoe UI",sans-serif}
 .tlic{font-size:18px}
 .tlarrow{align-self:center;color:var(--muted);font-size:18px}
 .tlarrow.bad{color:var(--red);font-weight:700}
+
+/* signed §63 certificate check */
+.btnlike{display:inline-block;margin-top:6px;padding:3px 8px;border:1px solid #c9ced8;border-radius:6px;cursor:pointer;font-size:12px;background:#fff}
+.btnlike:hover{background:#f3f5f9}
+.chip.warn{background:#fff4dc;color:#8a5a00;border-color:#e8c46b}
+.modal{position:fixed;inset:0;background:rgba(10,20,40,.45);display:flex;align-items:center;justify-content:center;z-index:50}
+.modalbox{max-width:980px;width:92vw;max-height:86vh;overflow:auto}
+.sigbad{background:#fbeaea;border:1px solid #e3b4ad;color:#7a2318;padding:8px 10px;border-radius:6px;margin:8px 0}
+.sigwarn{background:#fff7e6;border:1px solid #ecd39a;color:#6b4a00;padding:8px 10px;border-radius:6px;margin:8px 0}

@@ -14,3 +14,5 @@ cryptography
 opencv-python
 faster-whisper
 huggingface_hub
+pyhanko>=0.25
+pyhanko-certvalidator

@@ -1,6 +1,7 @@
 """TraceSure API + web UI.  Run:  python -m uvicorn app.main:app --port 8000"""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -22,11 +23,13 @@ import io
 import base64
 from datetime import datetime
 
-from . import ai, audit, auth, claims, db, describe, media, explain, intake, modelguard, pipeline, provenance, report, seal, transcribe, vault, vision
+from . import dsc
+from . import ai, audit, auth, carve, claims, db, describe, media, explain, intake, modelguard, pipeline, provenance, report, seal, transcribe, vault, vision
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo" / "case_shop_theft"
 DEMO2 = ROOT / "demo" / "case_market_chase"
+DEMO3 = ROOT / "demo" / "unallocated" / "image"
 app = FastAPI(title="TraceSure", version="0.1")
 _run_lock = threading.Lock()
 
@@ -172,7 +175,8 @@ def _case(cid: str) -> dict:
 def status():
     return {"ai": {**ai.status(), "vision": "YOLOv8n ONNX + OpenCV MOG2" if vision.yolo_available() else "motion only",
                    "speech": f"faster-whisper {transcribe.SIZE}" if transcribe.available() else None,
-                   "video_description": describe.VLM if describe.available() else None},
+                   "video_description": describe.VLM if describe.available() else None,
+                   "carver": carve.status()},
             "demo_available": DEMO.exists()}
 
 
@@ -196,6 +200,17 @@ def load_demo2():
         subprocess.run([sys.executable, str(ROOT / "demo" / "make_chronos.py")], check=True)
     with _run_lock:
         cid = pipeline.run_case("Demo · Market chase, 4 devices with wrong clocks (synthetic)", DEMO2)
+    return {"id": cid}
+
+
+@app.post("/api/cases/demo-carve")
+def load_demo3():
+    """A disk image whose deleted files are fragmented. Ground truth is kept
+    outside the evidence folder, in demo/unallocated/ground_truth."""
+    if not DEMO3.exists():
+        subprocess.run([sys.executable, str(ROOT / "demo" / "make_unallocated.py")], check=True)
+    with _run_lock:
+        cid = pipeline.run_case("Demo · Deleted files in unallocated space (synthetic)", DEMO3)
     return {"id": cid}
 
 
@@ -234,6 +249,7 @@ def get_case(cid: str):
             "links": db.select("links", "case_id=?", (cid,)),
             "findings": db.select("findings", "case_id=?", (cid,)),
             "reports": db.select("reports", "case_id=?", (cid,), "created desc"),
+            "signed_certs": dsc.for_case(cid),
             "seals": db.select("seals", "case_id=?", (cid,), "created desc"),
             "audit": audit.verify(cid)}
 
@@ -317,6 +333,31 @@ def draft(cid: str, file_id: str):
         raise HTTPException(404)
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="S63_draft_{file_id}.pdf"'})
+
+
+@app.post("/api/cases/{cid}/signed-certificate/{file_id}")
+async def signed_certificate(cid: str, file_id: str, request: Request, file: UploadFile = File(...)):
+    """Upload the §63 certificate after Part A and Part B were signed with DSC / eSign; verify and keep it."""
+    _case(cid)
+    if not dsc.available():
+        raise HTTPException(503, "signature checking library (pyHanko) is not installed")
+    data = await file.read()
+    if len(data) > 50 * 1024 * 1024 or not data.startswith(b"%PDF"):
+        raise HTTPException(400, "upload the signed certificate as a PDF (max 50 MB)")
+    try:
+        from starlette.concurrency import run_in_threadpool  # pyHanko runs its own event loop
+        return await run_in_threadpool(dsc.accept, cid, file_id, data, _user(request))
+    except KeyError:
+        raise HTTPException(404)
+
+
+@app.get("/api/signed-certs/{sid}.pdf")
+def get_signed_cert(sid: str):
+    r = db.one("signed_certs", "id=?", (sid,))
+    if not r:
+        raise HTTPException(404)
+    return Response(vault.decrypt_bytes(r["path"]), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{sid}.pdf"'})
 
 
 @app.post("/api/cases/{cid}/seal")
@@ -442,6 +483,49 @@ def describe_all(cid: str, request: Request):
     _case(cid)
     vids = [f for f in db.select("files", "case_id=?", (cid,)) if (f.get("media") or {}).get("video_codec")]
     return {"videos": [_describe_file(cid, f, _user(request)) for f in vids]}
+
+
+@app.post("/api/cases/{cid}/files/{fid}/carve")
+def carve_file(cid: str, fid: str, request: Request):
+    """Recover deleted files from a raw image held as evidence in this case.
+
+    The image is only ever read.  Everything recovered is stored as derived
+    material, encrypted like any other file, and is clearly marked as recovered
+    rather than seized.
+    """
+    f = db.one("files", "id=? and case_id=?", (fid, cid))
+    if not f:
+        raise HTTPException(404, "file not found")
+    if not carve.available():
+        raise HTTPException(503, "The block classifier models/fragnet.npz is not trained yet "
+                                 "(administrator: python -m tools.train_carver)")
+    user = _user(request)
+    out_dir = Path(f["stored_path"]).parent / "carved"
+    with vault.plaintext_copy(f["stored_path"], suffix=Path(f["name"]).suffix) as tmp:
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                res = carve.carve(tmp, td)
+            except modelguard.ModelIntegrityError as e:
+                raise HTTPException(409, f"Refused: {e}")
+            res["image"] = f["name"]          # report the exhibit's own name
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for r in res["carved"]:                   # keep the recovered bytes, encrypted
+                with open(os.path.join(td, r["file"]), "rb") as fh:
+                    vault.encrypt_bytes(fh.read(), str(out_dir / (r["file"] + ".enc")))
+                r["stored_path"] = str(out_dir / (r["file"] + ".enc"))
+
+    for old in db.select("ai_outputs", "case_id=? and file_id=?", (cid, fid)):
+        if old["kind"] == "carving":
+            with db._lock, db.conn() as c:
+                c.execute("delete from ai_outputs where id=?", (old["id"],))
+    rec = provenance.record(cid, "carving", fid, f["sha256"], ["fragnet"],
+                            {"block_bytes": carve.BLOCK, "model_sha256": res["model"]["sha256"]},
+                            res, actor=user)
+    audit.log(cid, "evidence.carved", {
+        "file": f["name"], "image_sha256": res["image_sha256"],
+        "candidates": len(res["carved"]), "recovered": res["recovered"],
+        "note": "recovered data is derived material, not a seized original"}, actor=user)
+    return {"id": rec["id"], "file": f["name"], **res}
 
 
 def _chronos(cid: str) -> dict:

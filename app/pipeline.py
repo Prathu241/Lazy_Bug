@@ -52,6 +52,9 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
 
     files = [it for it in items if it["kind"] == "media"]
     docs_in = [it for it in items if it["kind"] == "document"]
+    # Raw forensic images are held as evidence but not parsed: their contents
+    # are blocks of a device, examined on request by the carver.
+    images = [it for it in items if it["kind"] == "image"]
 
     # 3. document extraction (OCR/PDF/tables) and media analysis, in parallel
     t = time.perf_counter()
@@ -146,6 +149,15 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
                             "role": f.get("role"), "media": {**f["media"], "exhibit": f.get("exhibit"),
                                                             "intake": {"source_times": f["source_times"],
                                                                        "verification": f["verification"]}}})
+    for im in images:
+        db.insert("files", {"id": im["id"], "case_id": case_id, "evd_uuid": im["evd_uuid"],
+                            "name": im["name"], "rel_path": im["rel_path"],
+                            "stored_path": im["stored_path"], "size": im["size"],
+                            "md5": im["md5"], "sha1": im["sha1"], "sha256": im["sha256"],
+                            "kind": im["kind"], "role": im.get("role"),
+                            "media": {"raw_image": True, "exhibit": im.get("exhibit"),
+                                      "intake": {"source_times": im["source_times"],
+                                                 "verification": im["verification"]}}})
     for d in docs:
         db.insert("documents", d)
     for r in records:
@@ -160,7 +172,8 @@ def run_case(name: str, src: Path, case_id: str | None = None) -> str:
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("Critical", "Major", "Minor")}
     overall = round(sum(e["score"] for e in exhibits) / len(exhibits)) if exhibits else 0
     info = {"timing": {k: round(v, 2) for k, v in timing.items()}, "counts": counts, "exhibits": exhibits,
-            "completeness": overall, "ruleset": RULESET_VERSION, "files": len(files), "documents": len(docs)}
+            "completeness": overall, "ruleset": RULESET_VERSION, "files": len(files) + len(images),
+            "documents": len(docs), "raw_images": len(images)}
     # rendered pages and video frames are evidence-derived too: encrypt them at rest
     for p in (cdir / "pages").iterdir():
         if p.is_file() and p.suffix != ".enc":

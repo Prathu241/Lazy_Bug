@@ -104,6 +104,36 @@ First run creates one account per role; the passwords are written to `data/keys/
 | Speech transcript (Hindi, English, …) | Whisper base | faster-whisper (`models/whisper-base`) |
 | CDR / tower dump | incident window, contact pairs, IMEI ↔ seized device match | pandas |
 | Explanations | qwen2.5-coder (any local model) | Ollama on 127.0.0.1 |
+| Deleted data in unallocated space | **FragNet** block classifier (our own, trained on this machine) + decoder-guided reassembly | numpy (`models/fragnet.npz`) |
+
+### Recovering deleted data (the carver)
+
+A deleted file loses its directory entry, but its blocks usually stay on the disk. Signature
+carvers (PhotoRec, Scalpel) read forward from a known header, so they fail when a file is
+**fragmented** — the blocks are not next to each other. TraceSure labels every 4 KB block with
+FragNet, a 523-96-10 neural network trained locally on synthetic files (held-out accuracy
+**90.1%**, split by file so no block leaks between train and test), then reassembles:
+
+* **photos** — decoder-guided: a candidate block is kept only if the JPEG decoder renders more
+  of the picture *and* the newly revealed strip is as textured as the rest of the photo, which
+  rejects both noise and the flat filler a failing decoder emits;
+* **databases** — SQLite's own page check decides, so another file's blocks are stepped over
+  rather than pasted in;
+* nothing is reported as recovered unless a real decoder opens it.
+
+The image is opened **read-only**. Recovered data is stored encrypted as derived material and is
+never presented as a seized original; it carries no original name, path or timestamp.
+
+```
+python -m tools.train_carver            # train (a few minutes, CPU, offline)
+python -m app.modelguard pin            # pin its hash
+python -m demo.make_unallocated         # build the demo image
+python -m app.carve_cli demo/unallocated/image/unallocated_space.img
+python -m tools.test_carve 8080         # end-to-end check against ground truth
+```
+
+On the demo image all three deleted files — including one photo split into three fragments and a
+chat database split into two — come back **byte-exact** (SHA-256 equal to the originals).
 
 Every AI output is stored as a derived item with the input hash, the pinned model hash, the parameters and the output hash (`ai_outputs` table, audit log, report section 9).
 

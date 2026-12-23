@@ -115,9 +115,15 @@ async function renderHome() {
     <div class="row">
       <button class="gold" id="demoBtn">▶ Run the demo case (8 planted errors)</button>
       <button class="gold" id="demo2Btn">⏱ Run the Chronos demo (4 devices, wrong clocks)</button>
+      <button class="gold" id="demo3Btn">🧩 Run the deleted-data demo (fragmented disk image)</button>
     </div>
   </section>
   <div class="grid3">
+    <div class="panel"><h3>FORENSIC-X</h3>
+      <p class="muted">Digital Evidence Acquisition &amp; Recovery: forensic disk imaging, SHA-256 verification, partition and filesystem analysis, deleted-file recovery.</p>
+      <button onclick="window.open('http://127.0.0.1:8100/', '_blank')">Open FORENSIC-X</button>
+      <p class="note">Separate module. Start it with forensic-x\\run.ps1.</p>
+    </div>
     <div class="panel"><h3>Upload an evidence package</h3>
       <div class="drop">
         <p class="muted">Pick a folder holding the evidence files (video/audio) and the documents (certificates as PDF or scans, inventory and hash reports as CSV/XLSX).</p>
@@ -156,6 +162,16 @@ async function renderHome() {
       const r = await post("/api/cases/demo-chronos");
       await refreshCases(r.id);
       location.hash = `#case/${r.id}?tab=chronos`;
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  };
+  const d3 = $("#demo3Btn");
+  if (d3) d3.onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.innerHTML = `<span class="spinner"></span> Loading disk image…`;
+    try {
+      const r = await post("/api/cases/demo-carve");
+      await refreshCases(r.id);
+      location.hash = `#case/${r.id}?tab=ai`;
     } catch (err) { toast(err.message); e.target.disabled = false; }
   };
   $("#upBtn").onclick = async (e) => {
@@ -373,8 +389,59 @@ function tabLedger() {
       <td>${m.clock ? `<span class="mono">${esc(m.clock.value)}</span><br><span class="muted">conf ${Math.round(m.clock.conf * 100)}%</span>` : "—"}</td>
       <td class="mono" style="font-size:11px">SHA-256 ${esc(f.sha256)}<br>SHA-1 ${esc(f.sha1)}<br>MD5 ${esc(f.md5)}</td>
       <td><b>${e.score}%</b><div class="bar"><i style="width:${e.score}%"></i></div><div class="checks">${e.checks.map((c) => (c.ok ? "✔ " : "✘ ") + esc(c.label)).join("<br>")}</div></td>
-      <td><button class="small light" onclick="window.open('/api/cases/${S.cid}/draft/${f.id}.pdf','_blank')">${t("draft")}</button></td></tr>`;
+      <td><button class="small light" onclick="window.open('/api/cases/${S.cid}/draft/${f.id}.pdf','_blank')">${t("draft")}</button>
+        <br><label class="small light btnlike" title="Upload the certificate after Part A and Part B are signed with DSC or eSign">⬆ Signed §63
+          <input type="file" accept="application/pdf" hidden onchange="uploadSigned('${f.id}', this)"></label>
+        ${signedBadge(f.id)}</td></tr>`;
   }).join("")}</table></div>`;
+}
+
+function signedBadge(fid) {
+  const r = (S.data.signed_certs || []).find((x) => x.file_id === fid);
+  if (!r) return "";
+  const d = r.data, cls = d.verdict === "VALID" ? "ok" : d.verdict === "INVALID" || d.verdict === "NOT SIGNED" ? "bad" : "warn";
+  return `<div style="margin-top:6px"><span class="chip ${cls}" style="cursor:pointer" onclick="showSigned('${r.id}')">✍ ${esc(d.verdict)}</span></div>`;
+}
+
+async function uploadSigned(fid, input) {
+  const file = input.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  toast("Checking signatures…");
+  try {
+    await api(`/api/cases/${S.cid}/signed-certificate/${fid}`, { method: "POST", body: fd });
+    S.data = await api(`/api/cases/${S.cid}`);
+    renderCase();
+    const r = S.data.signed_certs.find((x) => x.file_id === fid);
+    if (r) showSigned(r.id);
+  } catch (err) { toast(err.message); }
+  input.value = "";
+}
+
+function showSigned(sid) {
+  const r = (S.data.signed_certs || []).find((x) => x.id === sid);
+  if (!r) return;
+  const d = r.data, yes = (v) => (v ? "✔" : "✘");
+  const cls = d.verdict === "VALID" ? "ok" : d.verdict === "INVALID" || d.verdict === "NOT SIGNED" ? "bad" : "warn";
+  const box = document.createElement("div");
+  box.className = "modal";
+  box.innerHTML = `<div class="panel modalbox">
+    <h3>Signed §63 certificate · ${esc(d.file_name)} <span class="chip ${cls}">${esc(d.verdict)}</span></h3>
+    <p class="muted">Uploaded ${esc(r.created.replace("T", " ").slice(0, 19))} UTC · PDF SHA-256 <span class="mono">${esc(r.sha256.slice(0, 24))}…</span>
+      · trusted roots installed: ${d.trust_roots}</p>
+    ${d.problems.length ? `<div class="sigbad">${d.problems.map((x) => "✘ " + esc(x)).join("<br>")}</div>` : ""}
+    ${d.warnings.length ? `<div class="sigwarn">${d.warnings.map((x) => "⚠ " + esc(x)).join("<br>")}</div>` : ""}
+    <table class="t"><tr><th>Part</th><th>Signer</th><th>Issued by</th><th>Signed at</th><th>Intact</th><th>Valid</th><th>Trusted</th><th>Changed after signing</th></tr>
+    ${d.signatures.map((s) => `<tr><td><b>${esc(s.part)}</b></td><td>${esc(s.signer || "—")}<br><span class="muted mono">serial ${esc(s.serial || "")}</span></td>
+      <td>${esc(s.issuer || "—")}</td><td>${esc((s.signed_at || "—").replace("T", " ").slice(0, 19))}</td>
+      <td>${yes(s.intact)}</td><td>${yes(s.crypto_valid)}</td><td>${yes(s.trusted)}</td><td>${esc(s.error || ({ NONE: "nothing", LTA_UPDATES: "only timestamps added", FORM_FILLING: "only later signatures added", ANNOTATIONS: "comments added" }[s.changes_after] || "content changed ✘"))}</td></tr>`).join("")}</table>
+    <p>Hash in certificate matches the evidence file: <b>${d.hash_matches_file ? "✔ yes" : "✘ no"}</b></p>
+    <p class="muted">Revocation: ${esc(d.revocation)}</p>
+    <div class="row"><button class="light" onclick="window.open('/api/signed-certs/${r.id}.pdf','_blank')">Open signed PDF</button>
+      <button onclick="this.closest('.modal').remove()">Close</button></div></div>`;
+  box.onclick = (e) => { if (e.target === box) box.remove(); };
+  document.body.appendChild(box);
 }
 
 /* ----------------------------------------------------------------- lineage */
@@ -643,6 +710,17 @@ async function tabAI() {
       <div class="actions"><button class="small light" onclick="enhanceFrame('${o.file_id}', ${v.sharpness.blurriest_t}, this)">Enhance least-sharp frame (${v.sharpness.blurriest_t} s) – derived view</button></div>
       <div id="enh_${o.file_id}"></div>${descBlock(o.file_id)}${prov(o)}</div>`;
   }
+  const images = ((S.data && S.data.files) || []).filter((f) => f.kind === "image");
+  if (images.length) {
+    html += `<div class="panel"><b>🧩 Deleted data in unallocated space</b>
+      <div class="sub">A deleted file loses its name, but its blocks usually stay on the disk until something overwrites them.
+      Each block is classified by <b>FragNet</b> (a local block classifier trained on this machine), then blocks are reassembled —
+      including files whose blocks are <b>not next to each other</b>, which signature-only carvers cannot recover.
+      The image is opened read-only. A file counts as recovered only when a real decoder opens it.</div>
+      <div class="actions">${images.map((f) => `<button class="small gold" onclick="carveImage('${f.id}', this)">Recover deleted files from ${esc(f.name)}</button>`).join("")}</div>
+      <div id="carveout"></div></div>`;
+  }
+  for (const o of outs.filter((o) => o.kind === "carving")) html += carvePanel(o.data, prov(o));
   for (const o of outs.filter((o) => o.kind === "transcript")) {
     const t = o.data;
     html += `<div class="panel"><b>🗣 Transcript · ${esc(name(o.file_id))}</b> <span class="sub">· language ${esc(t.language)} (${Math.round(t.language_prob * 100)}%) · ${esc(t.model)}</span>
@@ -662,6 +740,39 @@ async function tabAI() {
   const en = outs.filter((o) => o.kind === "enhancement");
   if (en.length) html += `<div class="panel"><b>Derived enhancements</b>${en.map((o) => `<div>${esc(name(o.file_id))} @ ${o.detail.params.t}s</div>${prov(o)}`).join("")}</div>`;
   body.innerHTML = html;
+}
+
+function carvePanel(C, provHtml = "") {
+  const rows = C.carved.map((r) => `<tr>
+    <td>${r.recovered ? `<span class="chip ok">recovered</span>` : `<span class="chip sug">partial</span>`}</td>
+    <td class="mono">${esc(r.file)}</td><td>${esc(r.kind)}</td><td>${r.bytes.toLocaleString()} B</td>
+    <td>${r.fragmented ? `<span class="chip sug">${r.fragments} fragments</span> <span class="mono" style="font-size:11px">blocks ${esc(r.fragment_ranges.join(", "))}</span>`
+      : `<span class="sub">one run of blocks</span>`}</td>
+    <td>${esc(r.decoder_note)}</td>
+    <td class="mono" style="font-size:11px">${esc(r.sha256.slice(0, 16))}…</td></tr>`).join("");
+  const counts = Object.entries(C.block_counts).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `<span class="chip">${esc(k)} ${v}</span>`).join(" ");
+  return `<div class="panel"><b>🧩 Recovered from ${esc(C.image)}</b>
+    <span class="sub">· ${C.blocks} blocks of ${C.block_bytes} B · ${C.recovered} of ${C.carved.length} candidates opened by a decoder</span>
+    <div style="margin-top:6px">What the classifier saw: ${counts}</div>
+    <table class="t" style="margin-top:6px"><tr><th>Status</th><th>File</th><th>Type</th><th>Size</th><th>Layout on disk</th><th>Decoder check</th><th>SHA-256</th></tr>${rows}</table>
+    <div class="sub" style="margin-top:6px">${esc(C.limits)}</div>${provHtml}</div>`;
+}
+
+async function carveImage(fid, btn) {
+  btn.disabled = true;
+  const was = btn.textContent;
+  btn.textContent = "Classifying every block and reassembling…";
+  try {
+    await api(`/api/cases/${S.cid}/files/${fid}/carve`, { method: "POST" });
+    S.aiOut = null;              // the stored result is the one we render
+    await tabAI();
+    return;
+  } catch (e) {
+    $("#carveout").innerHTML = `<div class="panel bad">${esc(e.message || e)}</div>`;
+  }
+  btn.disabled = false;
+  btn.textContent = was;
 }
 
 function descBlock(fid) {

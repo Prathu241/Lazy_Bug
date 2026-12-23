@@ -190,91 +190,10 @@ def verify_report(data: bytes) -> dict:
             "message": "This file does not match any report issued by TraceSure. It may have been altered."}
 
 
-def _tidy(v) -> str:
-    """Put back spaces that OCR drops in names and designations ('DVR,8channel' -> 'DVR, 8 channel',
-    'ScientificOfficer' -> 'Scientific Officer'). Never used on hashes or serial numbers."""
-    import re
-    s = str(v or "").strip()
-    s = re.sub(r"([,;)])(?=[^\s,;)])", r"\1 ", s)
-    s = re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z])", " ", s)
-    s = re.sub(r"(?<=\w)\(", " (", s)
-    s = re.sub(r"(?<=\d)(?=[a-z]{3,})", " ", s)
-    return re.sub(r"\s{2,}", " ", s)
-
-
-def _media_line(f: dict, m: dict) -> str:
-    """Short, readable media description; skips values that are missing (e.g. audio-only files)."""
-    import os
-    parts = [os.path.splitext(f["name"])[1].lstrip(".").upper() or (m.get("container") or "").split(",")[0].upper()]
-    if m.get("video_codec"):
-        parts.append(m["video_codec"].upper())
-        if m.get("width") and m.get("height"):
-            parts.append(f"{m['width']}x{m['height']}")
-    if m.get("audio"):
-        parts.append(f"audio {m['audio']}" if isinstance(m["audio"], str) else "audio")
-    if m.get("duration"):
-        parts.append(f"{round(m['duration'], 1)} s")
-    return " · ".join(p for p in parts if p)
-
-
-def _device(inv, pinv, cd) -> str:
-    """The recording device: for a converted copy that is the ORIGINAL's device (from the inventory),
-    otherwise this file's inventory entry (typed, so cleaner than OCR), else what the certificate says."""
-    own = (inv or {}).get("data", {}).get("device") or ""
-    if "derived" in own.lower() or "copy" in own.lower():
-        own = ""
-    return (pinv or {}).get("data", {}).get("device") or own or cd.get("device") or ""
-
-
 def build_draft(case_id: str, file_id: str) -> bytes:
-    """Pre-filled §63 certificate draft for the competent person to check and sign."""
-    f = db.one("files", "id=? and case_id=?", (file_id, case_id))
-    if not f:
-        raise KeyError(file_id)
-    recs = db.select("records", "case_id=?", (case_id,))
-    links = db.select("links", "case_id=?", (case_id,))
-    cert = next((r for r in recs if r["kind"] == "certificate" and
-                 any(l["a_id"] == r["id"] and l["b_id"] == file_id and l["rule"] == "CERT-NAME" for l in links)), None)
-    parent_id = next((l["a_id"] for l in links if l["b_id"] == file_id and l["a_type"] == "file"), None)
-    inv = next((r for r in recs if r["kind"] == "inventory_row" and r["data"].get("file_name") in (f["name"],)), None)
-    pinv = None
-    if parent_id:
-        pf = db.one("files", "id=?", (parent_id,))
-        pinv = next((r for r in recs if r["kind"] == "inventory_row" and pf and r["data"].get("file_name") == pf["name"]), None)
-    cd = (cert or {}).get("data", {})
-    m = f["media"] or {}
-    serial = ((inv or {}).get("data", {}).get("device_serial") or (pinv or {}).get("data", {}).get("device_serial")
-              or cd.get("serial_a") or "")
-
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
-    el = [Paragraph("DRAFT — to be checked, corrected and signed by the competent person", ParagraphStyle(
-        "w", parent=B, textColor=colors.HexColor("#a23b2a"), fontSize=10, alignment=1)),
-          Paragraph("CERTIFICATE", H1),
-          Paragraph("Under Section 63(4)(c) of the Bharatiya Sakshya Adhiniyam, 2023 (pre-filled by TraceSure from verified records)", B),
-          Spacer(1, 8), Paragraph("PART A", H2)]
-    blank = "____________________"
-    rowsA = [["Exhibit", cd.get("exhibit") or m.get("exhibit") or blank], ["File name", f["name"]],
-             ["Device make / model", _tidy(_device(inv, pinv, cd)) or blank],
-             ["Device serial", serial or blank], ["Date of extraction", cd.get("extraction_date") or blank],
-             ["Name of person", _tidy(cd.get("party")) or blank], ["Signature / date", blank]]
-    el.append(_table([[a, Paragraph(esc(b), B)] for a, b in rowsA], [55 * mm, 119 * mm], header=False))
-    el.append(Paragraph("PART B", H2))
-    rowsB = [["Hash algorithm", "SHA-256 (MD5 and SHA-1 also given)"],
-             ["SHA-256", Paragraph(f"<font face='{MONO}' size=8>{f['sha256']}</font>", B)],
-             ["SHA-1", Paragraph(f"<font face='{MONO}' size=8>{f['sha1']}</font>", B)],
-             ["MD5", Paragraph(f"<font face='{MONO}' size=8>{f['md5']}</font>", B)],
-             ["File size", f"{f['size']:,} bytes"],
-             ["Media", _media_line(f, m)],
-             ["Device serial", serial or blank], ["Name of expert", _tidy(cd.get("expert")) or blank],
-             ["Designation", _tidy(cd.get("designation")) or blank], ["Signature / date", blank]]
-    el.append(_table([[a, b if not isinstance(b, str) else Paragraph(esc(b), B)] for a, b in rowsB], [55 * mm, 119 * mm], header=False))
-    el.append(Spacer(1, 10))
-    el.append(Paragraph("Values above come from TraceSure's computed hashes and the case records. The signatory must "
-                        "verify every field independently before signing. TraceSure does not sign certificates.", SM))
-    doc.build(el)
-    audit.log(case_id, "draft.generated", {"file": f["name"], "sha256": f["sha256"]})
-    return buf.getvalue()
+    """Pre-filled §63(4)(c) certificate draft in the layout of the BSA Schedule (see cert63.py)."""
+    from . import cert63
+    return cert63.build(case_id, file_id)
 
 
 def _ai_sections(case_id, files, docs, links, recs) -> list:
