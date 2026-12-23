@@ -11,8 +11,11 @@ from . import vault
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-MEDIA_EXT = {".dav", ".mp4", ".mkv", ".avi", ".mov", ".3gp", ".h264", ".ts", ".wav", ".mp3", ".m4a", ".amr"}
-DOC_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".csv", ".xlsx", ".xls", ".docx", ".txt"}
+MEDIA_EXT = {".dav", ".mp4", ".mkv", ".avi", ".mov", ".3gp", ".h264", ".ts", ".wav", ".mp3", ".m4a", ".amr",
+             ".webm", ".flv", ".wmv", ".m4v", ".mpg", ".mpeg", ".ogg", ".opus", ".aac", ".flac", ".wma", ".3ga", ".asf"}
+TEXT_EXT = {".json", ".xml", ".html", ".htm", ".log", ".md", ".eml", ".ini", ".cfg", ".yaml", ".yml", ".vcf", ".ics",
+            ".srt", ".vtt", ".sql", ".tsv", ".rtf"}
+DOC_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".csv", ".xlsx", ".xls", ".xlsm", ".ods", ".docx", ".txt"} | TEXT_EXT
 # Raw forensic images: a bit-stream copy of a whole device or partition,
 # produced upstream by an imaging tool. Held as one file and never parsed
 # as a document, it is the input the carver works on.
@@ -28,7 +31,7 @@ def classify(path: Path) -> str | None:
         return "document"
     if ext in IMAGE_EXT:
         return "image"
-    return None
+    return "other"  # any other format is still taken in, hashed, protected and profiled
 
 
 class CopyVerificationError(Exception):
@@ -90,7 +93,7 @@ def copy_and_hash(src: Path, dst: Path) -> dict:
 def intake(src_root: Path, store: Path) -> list[dict]:
     items = []
     for p in sorted(src_root.rglob("*")):
-        if p.is_file() and (kind := classify(p)):
+        if p.is_file() and not p.name.startswith("~$") and (kind := classify(p)):
             rel = p.relative_to(src_root).as_posix()
             items.append({"src": p, "rel": rel, "kind": kind})
 

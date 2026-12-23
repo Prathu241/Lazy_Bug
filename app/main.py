@@ -7,10 +7,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -25,7 +26,7 @@ import base64
 from datetime import datetime
 
 from . import dsc
-from . import ai, audit, auth, carve, claims, db, describe, media, explain, intake, modelguard, pipeline, provenance, report, seal, transcribe, vault, vision
+from . import ai, audit, auth, carve, chat, claims, db, describe, media, explain, intake, modelguard, pipeline, provenance, report, seal, summary, transcribe, vault, vision
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo" / "case_shop_theft"
@@ -318,6 +319,23 @@ def ai_explain(cid: str, fid: str, lang: str = "en"):
     return {"text": text, "model": ai.pick_llm()}
 
 
+class ChatIn(BaseModel):
+    question: str
+    history: list[dict] = []
+
+
+@app.post("/api/cases/{cid}/chat")
+def case_chat(cid: str, body: ChatIn, request: Request):
+    """Real-time, grounded answers about this case from the local model (streamed as plain text)."""
+    _case(cid)
+    q = body.question.strip()[:2000]
+    if not q:
+        raise HTTPException(400, "empty question")
+    audit.log(cid, "chat.asked", {"question": q, "model": ai.pick_llm() or "facts only", "by": _user(request)})
+    return StreamingResponse(chat.stream(cid, body.history, q), media_type="text/plain; charset=utf-8",
+                             headers={"Cache-Control": "no-cache", "X-Model": ai.pick_llm() or "facts-only"})
+
+
 @app.post("/api/cases/{cid}/report")
 def make_report(cid: str, request: Request):
     _case(cid)
@@ -426,6 +444,64 @@ def ai_outputs(cid: str):
     for r in rows:
         r["output_hash_ok"] = provenance.verify(r)
     return rows
+
+
+def _latest(cid, kind, fid=None):
+    rows = [r for r in db.select("ai_outputs", "case_id=?", (cid,), "created") if r["kind"] == kind and r.get("file_id") == fid]
+    return rows[-1] if rows else None
+
+
+@app.get("/api/cases/{cid}/overview")
+def overview(cid: str):
+    """What is in this evidence folder: measured facts for the case and for every item (no AI needed)."""
+    _case(cid)
+    cf = summary.case_facts(cid)
+    items = []
+    for f in db.select("files", "case_id=?", (cid,)) + db.select("documents", "case_id=?", (cid,)):
+        try:
+            ff = summary.file_facts(cid, f["id"])
+        except Exception as e:
+            ff = {"id": f["id"], "name": f["name"], "kind": f.get("kind", "document"), "facts": [f"Could not summarise: {e}"]}
+        x = _latest(cid, "file_explanation", f["id"])
+        ff["ai"] = x["data"] if x else None
+        items.append(ff)
+    x = _latest(cid, "case_summary")
+    return {**cf, "ai": x["data"] if x else None, "items": items, "llm": ai.pick_llm()}
+
+
+@app.post("/api/cases/{cid}/overview/ai-explain")
+def overview_ai(cid: str, request: Request):
+    _case(cid)
+    cf = summary.case_facts(cid)
+    t0 = time.time()
+    text = summary.narrate(cf["name"], cf["facts"], "the evidence folder of case")
+    if not text:
+        raise HTTPException(503, ai.LAST_ERROR["msg"] or "Local AI is not available.")
+    model = ai.pick_llm()
+    out = {"text": text, "model": model, "seconds": round(time.time() - t0, 1),
+           "note": "Written by a local AI from the measured facts only. An aid for review, not evidence."}
+    provenance.record(cid, "case_summary", None, None, [model], {"facts": len(cf["facts"])}, out, actor=_user(request))
+    return out
+
+
+@app.post("/api/cases/{cid}/items/{fid}/ai-explain")
+def item_ai(cid: str, fid: str, request: Request):
+    _case(cid)
+    try:
+        ff = summary.file_facts(cid, fid)
+    except KeyError:
+        raise HTTPException(404, "no such file in this case")
+    t0 = time.time()
+    text = summary.narrate(ff["name"], ff["facts"], "the evidence file")
+    if not text:
+        raise HTTPException(503, ai.LAST_ERROR["msg"] or "Local AI is not available.")
+    model = ai.pick_llm()
+    out = {"text": text, "model": model, "seconds": round(time.time() - t0, 1),
+           "note": "Written by a local AI from the measured facts only. An aid for review, not evidence."}
+    row = db.one("files", "id=?", (fid,)) or db.one("documents", "id=?", (fid,))
+    provenance.record(cid, "file_explanation", fid, row.get("sha256"), [model], {"facts": len(ff["facts"])}, out,
+                      actor=_user(request))
+    return out
 
 
 @app.post("/api/cases/{cid}/files/{fid}/enhance")

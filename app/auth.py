@@ -189,7 +189,7 @@ def allowed(method: str, path: str, role: str) -> bool:
                 return role in roles
         return True
     if path.startswith("/api/cases/") and not path.startswith(("/api/cases/demo", "/api/cases/upload")):
-        if "/claims/" in path:
+        if "/claims/" in path or path.endswith("/chat"):  # questions change nothing; every role may ask
             return role in ALL
         if "/time-anchors" in path:  # officer-confirmed time references for Chronos
             return role in {"admin", "expert", "io"}

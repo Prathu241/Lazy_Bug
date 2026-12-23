@@ -20,7 +20,8 @@ SEV_ORDER = {"Critical": 0, "Major": 1, "Minor": 2}
 SEVERITY = {"H1": "Critical", "H2": "Critical", "H4": "Critical", "C0": "Critical", "D1": "Critical", "T3": "Critical",
             "H3": "Major", "I1": "Major", "I2": "Major", "T1": "Major", "T2": "Major", "C1": "Major", "C2": "Major",
             "C3": "Major", "Z1": "Major", "Z2": "Minor", "Z3": "Minor", "K1": "Major",
-            "B1": "Major", "B2": "Minor", "B3": "Minor", "B4": "Minor", "B5": "Minor", "P1": "Minor"}
+            "B1": "Major", "B2": "Minor", "B3": "Minor", "B4": "Minor", "B5": "Minor", "P1": "Minor",
+            "P2": "Major", "P3": "Minor", "P4": "Minor", "P5": "Minor", "P6": "Minor", "P7": "Minor"}
 SUGGEST_AT = 0.85
 FIELD_HI = {"exhibit": "प्रदर्श", "file_name": "फ़ाइल का नाम", "device": "उपकरण", "serial_a": "उपकरण क्रमांक",
             "extraction_date": "निष्कर्षण तिथि", "party": "व्यक्ति का नाम", "algo": "हैश एल्गोरिथम",

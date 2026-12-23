@@ -75,7 +75,10 @@ def build_report(case_id: str, base_url: str) -> dict:
     findings = db.select("findings", "case_id=?", (case_id,))
     links = db.select("links", "case_id=?", (case_id,))
     chain = audit.verify(case_id)
-    info = case["info"]
+    info = case.get("info") or {}
+    info.setdefault("counts", {"Critical": 0, "Major": 0, "Minor": 0})
+    info.setdefault("timing", {"total": 0})
+    info.setdefault("exhibits", [])
     report_id = "RPT-" + uuid.uuid4().hex[:10].upper()
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
     sev = {"Critical": 0, "Major": 1, "Minor": 2}
@@ -105,14 +108,18 @@ def build_report(case_id: str, base_url: str) -> dict:
     el.append(Spacer(1, 6))
     c = info["counts"]
     summ = [["Evidence files", "Documents", "Critical", "Major", "Minor", "Completeness", "Processing time"],
-            [info["files"], info["documents"], c["Critical"], c["Major"], c["Minor"], f"{info['completeness']}%",
+            [info.get("files", len(files)), info.get("documents", len(docs)), c.get("Critical", 0), c.get("Major", 0),
+             c.get("Minor", 0), (f"{info['completeness']}%" if info.get('completeness') is not None else "n/a"),
              f"{info['timing']['total']} s"]]
     el.append(_table(summ, [26 * mm] * 7))
     el.append(Paragraph("TraceSure checks that evidence records are consistent. It does not declare evidence authentic, "
                         "tampered or legally admissible. Every finding below must be reviewed by a competent person.", SM))
 
     num = _Sections()
+    el.extend(_overview_section(case_id, num))
     el.append(num("Findings and corrective actions"))
+    if not findings:
+        el.append(Paragraph("No consistency findings were raised for this case.", SM))
     for i, f in enumerate(findings, 1):
         d = f["data"]
         srcs = "<br/>".join(
@@ -147,6 +154,9 @@ def build_report(case_id: str, base_url: str) -> dict:
                 + f"<br/>Original modified {esc(stt.get('modified', ''))}, created {esc(stt.get('created', '—'))}"
         rows.append([Paragraph(f"{esc(f['evd_uuid'])}<br/><b>{esc(f['name'])}</b>{vtxt}", SM), f"{f['size']:,}",
                      Paragraph(f"<font face='{MONO}' size=6.5>{f['sha256']}<br/>{f['sha1']}<br/>{f['md5']}</font>", SM)])
+    for d in docs:
+        rows.append([Paragraph(f"Document<br/><b>{esc(d['name'])}</b><br/>{esc(d['doc_type'])} · {esc(d['method'])}", SM), "",
+                     Paragraph(f"<font face='{MONO}' size=6.5>{d['sha256']}</font>", SM)])
     el.append(_table(rows, [62 * mm, 18 * mm, 100 * mm]))
 
     el.append(num("Evidence links"))
@@ -157,10 +167,16 @@ def build_report(case_id: str, base_url: str) -> dict:
     dnames = {d["id"]: d["name"] for d in docs}
     for l in links:
         a = names.get(l["a_id"]) or dnames.get(recs.get(l["a_id"], {}).get("doc_id"), l["a_id"])
-        rows.append([Paragraph(esc(a), SM), Paragraph(esc(names.get(l["b_id"], l["b_id"])), SM), tier[l["tier"]], l["rule"],
+        rows.append([Paragraph(esc(a), SM), Paragraph(esc(names.get(l["b_id"], l["b_id"])), SM), tier.get(l["tier"], str(l["tier"])), l["rule"],
                      f"{l['status']}" + (f" ({round(l['score'] * 100)}%)" if l.get("score") else "")])
     el.append(_table(rows, [52 * mm, 52 * mm, 32 * mm, 22 * mm, 22 * mm]))
-    el.extend(_ai_sections(case_id, files, docs, links, recs, num))
+    if len(rows) == 1:
+        el.append(Paragraph("No links between items.", SM))
+    try:
+        el.extend(_ai_sections(case_id, files, docs, links, recs, num))
+    except Exception as e:  # one odd analysis result must not stop the report
+        el.append(Paragraph(f"Some analysis sections could not be rendered ({esc(type(e).__name__)}: {esc(str(e)[:200])}). "
+                            "The results remain available in the application.", SM))
 
     def footer(canvas, d):
         canvas.saveState()
@@ -212,6 +228,40 @@ class _Sections:
     def __call__(self, title: str):
         self.n += 1
         return Paragraph(f"{self.n}. {title}", H2)
+
+
+def _overview_section(case_id, num) -> list:
+    """Plain-language overview: measured facts for the case and every item, plus any local-AI explanations."""
+    from . import summary
+    el = [num("Overview of the evidence")]
+    try:
+        cf = summary.case_facts(case_id)
+    except Exception as e:
+        return el + [Paragraph(f"Overview unavailable: {esc(e)}", SM)]
+    outs = db.select("ai_outputs", "case_id=?", (case_id,), "created")
+    for f in cf["facts"]:
+        el.append(Paragraph(esc(f), SM))
+    cs = [o for o in outs if o["kind"] == "case_summary"]
+    if cs:
+        x = cs[-1]["data"]
+        el.append(Paragraph(f"<b>Local AI explanation ({esc(x.get('model'))})</b>", B))
+        el.append(Paragraph(esc(x.get("text", "")).replace("\n", "<br/>"), SM))
+        el.append(Paragraph(esc(x.get("note", "")), SM))
+    el.append(Paragraph("<b>Each item</b>", B))
+    items = db.select("files", "case_id=?", (case_id,)) + db.select("documents", "case_id=?", (case_id,))
+    for it in items:
+        try:
+            ff = summary.file_facts(case_id, it["id"])
+        except Exception:
+            continue
+        lines = "<br/>".join(esc(x)[:700] for x in ff["facts"][:14])
+        ex = [o for o in outs if o["kind"] == "file_explanation" and o.get("file_id") == it["id"]]
+        if ex:
+            lines += f"<br/><b>Local AI ({esc(ex[-1]['data'].get('model'))}):</b> " + esc(ex[-1]["data"].get("text", "")).replace("\n", "<br/>")
+        el.append(_table([[Paragraph(f"<b>{esc(ff['name'])}</b> · {esc(ff['kind'])}", B)], [Paragraph(lines, SM)]],
+                         [180 * mm], header=False))
+        el.append(Spacer(1, 4))
+    return el
 
 
 def _ai_sections(case_id, files, docs, links, recs, num) -> list:
@@ -266,10 +316,15 @@ def _ai_sections(case_id, files, docs, links, recs, num) -> list:
             rows.append([f"{sgm['start']}–{sgm['end']} s", sgm.get("wall", "—"), Paragraph(esc(sgm["text"]), SM),
                          f"{sgm['conf']:.0%}" + (" (low)" if sgm["low_confidence"] else "")])
         el.append(_table(rows, [24 * mm, 20 * mm, 118 * mm, 12 * mm]))
-    cd = next((o for o in outs if o["kind"] == "cdr_analysis"), None)
+    cds = [o for o in outs if o["kind"] == "cdr_analysis"]
     el.append(num("Call detail records / tower dump"))
-    if cd:
+    for cd in cds:
+        if cd["data"].get("document"):
+            el.append(Paragraph(f"<b>{esc(cd['data']['document'])}</b>", B))
         c = cd["data"]
+        if not c.get("rows") or "window" not in c:
+            el.append(Paragraph("No dated call records could be read from this file.", SM))
+            continue
         el.append(Paragraph(f"{c['rows']} records; {c['in_window']} in the incident window {c['window'][0]} – {c['window'][1]} "
                             f"(video evidence ± 30 min); {c['unique_numbers']} distinct numbers on "
                             f"{len(c['towers'])} tower(s).", B))
@@ -290,7 +345,7 @@ def _ai_sections(case_id, files, docs, links, recs, num) -> list:
             el.append(_table(rows, [34 * mm, 16 * mm, 20 * mm, 26 * mm, 84 * mm]))
             rows = [["IMEI", "Calls", "First – last used"]] + [[h["imei"], h["calls"], f"{h['first']} – {h['last']}"] for h in t["handsets"]]
             el.append(_table(rows, [50 * mm, 20 * mm, 110 * mm]))
-    else:
+    if not cds:
         el.append(Paragraph("No call detail records in this package.", SM))
     for bo in [o for o in outs if o["kind"] == "bank_analysis"]:
         b = bo["data"]

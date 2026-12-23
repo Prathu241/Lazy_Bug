@@ -257,3 +257,107 @@ def subscriber_profile(calls: list[dict]) -> dict | None:
             "top_by_calls": rank("calls"), "top_by_duration": rank("secs"),
             "night_contacts": [x for x in rank("night") if x["night"]][:8],
             "handsets": handsets, "top_cells": top_cells, "hours": hours, "silent_gaps": gaps[:10]}
+
+
+def _km(a, b):
+    from math import asin, cos, radians, sin, sqrt
+    la1, lo1, la2, lo2 = map(radians, (a[0], a[1], b[0], b[1]))
+    h = sin((la2 - la1) / 2) ** 2 + cos(la1) * cos(la2) * sin((lo2 - lo1) / 2) ** 2
+    return 6371 * 2 * asin(sqrt(h))
+
+
+def _ll(c):
+    try:
+        return float(c.get("lat")), float(c.get("lon"))
+    except (TypeError, ValueError):
+        return None
+
+
+def leads(rows: list[dict], profile: dict) -> list[dict]:
+    """Investigative leads from one subscriber's CDR. Each: rule, values, rows (CDR rows to cite).
+    Counting and distance only; every one is a lead for the officer, never a conclusion."""
+    calls = sorted(({**r["data"], "t": _dt(r["data"].get("start")), "row": r["sources"].get("start", {}).get("row")}
+                    for r in rows), key=lambda c: (c["t"] is None, c["t"]))
+    calls = [c for c in calls if c["t"]]
+    num = profile["number"]
+    out = []
+    is_phone = lambda b: bool(b) and re.fullmatch(r"\+?\d{6,}", b)
+
+    # P2: two records too far apart for the time between them (> 250 km/h over > 100 km)
+    moves, last = [], None
+    for c in calls:
+        p = _ll(c)
+        if not p:
+            continue
+        if last:
+            d = _km(last[1], p)
+            h = max((c["t"] - last[0]["t"]).total_seconds() / 3600, 1 / 60)
+            if d > 100 and d / h > 250:
+                moves.append({"from_time": last[0]["t"].strftime("%Y-%m-%d %H:%M:%S"), "to_time": c["t"].strftime("%Y-%m-%d %H:%M:%S"),
+                              "km": round(d), "minutes": round(h * 60), "speed": round(d / h),
+                              "from_ll": f"{last[1][0]}, {last[1][1]}", "to_ll": f"{p[0]}, {p[1]}", "rows": [last[0]["row"], c["row"]]})
+        last = (c, p)
+    if moves:
+        top = sorted(moves, key=lambda m: -m["speed"])[:5]
+        out.append({"rule": "P2", "values": {"number": num, "count": len(moves), "examples": top},
+                    "rows": [r for m in top[:3] for r in m["rows"]]})
+
+    # P3: contacts that stop at the handset/SIM change, and new ones that start
+    ch = profile.get("device_changes") or []
+    if ch:
+        cut = datetime.strptime(ch[0]["time"], "%Y-%m-%d %H:%M:%S")
+        before, after, first_row = Counter(), Counter(), {}
+        for c in calls:
+            b = c.get("b_party")
+            if is_phone(b):
+                (before if c["t"] < cut else after)[b] += 1
+                first_row.setdefault((b, c["t"] < cut), c["row"])
+        stopped = [{"number": b, "calls": n} for b, n in before.most_common() if n >= 10 and after[b] == 0][:8]
+        started = [{"number": b, "calls": n} for b, n in after.most_common() if n >= 10 and before[b] == 0][:8]
+        kept = sum(1 for b in before if before[b] >= 10 and after[b] > 0)
+        if stopped or started:
+            out.append({"rule": "P3", "values": {"number": num, "date": ch[0]["time"], "stopped": stopped, "started": started, "kept": kept},
+                        "rows": [first_row.get((x["number"], True)) for x in stopped[:2]] + [first_row.get((x["number"], False)) for x in started[:2]]})
+
+    # P4: regular night contacts (23:00-05:00)
+    night = Counter(c["b_party"] for c in calls if is_phone(c.get("b_party")) and (c["t"].hour >= 23 or c["t"].hour < 5))
+    heavy = [{"number": b, "night": n} for b, n in night.most_common(6) if n >= 5]
+    if heavy:
+        rows_ = [next(c["row"] for c in calls if c.get("b_party") == heavy[0]["number"] and (c["t"].hour >= 23 or c["t"].hour < 5))]
+        out.append({"rule": "P4", "values": {"number": num, "contacts": heavy}, "rows": rows_})
+
+    # P5: burst contacts: 10+ calls, all within 3 days, then never again
+    span = defaultdict(list)
+    for c in calls:
+        if is_phone(c.get("b_party")):
+            span[c["b_party"]].append(c)
+    bursts = []
+    for b, cs in span.items():
+        if len(cs) >= 10 and (cs[-1]["t"] - cs[0]["t"]).days <= 3:
+            bursts.append({"number": b, "calls": len(cs), "from": cs[0]["t"].strftime("%Y-%m-%d %H:%M"),
+                           "to": cs[-1]["t"].strftime("%Y-%m-%d %H:%M"), "row": cs[0]["row"]})
+    if bursts:
+        bursts.sort(key=lambda x: -x["calls"])
+        out.append({"rule": "P5", "values": {"number": num, "contacts": bursts[:8]}, "rows": [x["row"] for x in bursts[:3]]})
+
+    # P6: long stays away from the usual location (> 100 km, 3+ days)
+    pl = profile.get("places") or []
+    if len(pl) > 1:
+        home, done = (pl[0]["lat"], pl[0]["lon"]), []
+        for p in pl[1:]:
+            d = _km(home, (p["lat"], p["lon"]))
+            if any(_km(q, (p["lat"], p["lon"])) < 25 for q in done):
+                continue  # same area as one already reported
+            if d > 100 and p["days"] >= 3:
+                done.append((p["lat"], p["lon"]))
+                row = next((c["row"] for c in calls if _ll(c) and round(_ll(c)[0], 2) == p["lat"] and round(_ll(c)[1], 2) == p["lon"]), None)
+                out.append({"rule": "P6", "values": {"number": num, "home": f"{home[0]}, {home[1]}", "place": f"{p['lat']}, {p['lon']}",
+                                                     "km": round(d), "days": p["days"], "calls": p["calls"], "first": p["first"], "last": p["last"]},
+                            "rows": [row]})
+                if sum(1 for o in out if o["rule"] == "P6") >= 3:
+                    break
+
+    # P7: silences of more than 3 days inside the record
+    for g in profile.get("silent_gaps", [])[:3]:
+        out.append({"rule": "P7", "values": {"number": num, **g}, "rows": []})
+    return out

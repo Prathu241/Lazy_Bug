@@ -18,7 +18,7 @@ let LANG = "en";
 try { LANG = localStorage.getItem("ts_lang") || "en"; } catch (e) {}
 const I18N = {
   en: {
-    tagline: "AI proposes · rules verify · a human decides", verifyReport: "Verify a report", findings: "Findings", ledger: "Evidence ledger",
+    tagline: "AI proposes · rules verify · a human decides", verifyReport: "Verify a report", overview: "📋 Overview", findings: "Findings", ledger: "Evidence ledger",
     lineage: "Lineage", timeline: "Custody timeline", documents: "Documents", audit: "Audit log", ai: "AI analysis", chronos: "⏱ Chronos · test a statement", files: "Evidence files", docs: "Documents", critical: "Critical",
     major: "Major", minor: "Minor", completeness: "Completeness", time: "Processing time", report: "Verification report", seal: "Create Court-Ready Seal",
     explain: "Explanation", fix: "What to do", sources: "Sources compared", accept: "Accept", fixed: "Mark fixed", dismiss: "Dismiss",
@@ -26,7 +26,7 @@ const I18N = {
     disclaimer: "TraceSure checks that records are consistent. It does not declare evidence authentic, tampered or admissible.",
   },
   hi: {
-    tagline: "AI सुझाव देता है · नियम जाँचते हैं · निर्णय मनुष्य लेता है", verifyReport: "रिपोर्ट सत्यापित करें", findings: "निष्कर्ष",
+    tagline: "AI सुझाव देता है · नियम जाँचते हैं · निर्णय मनुष्य लेता है", verifyReport: "रिपोर्ट सत्यापित करें", overview: "📋 सारांश", findings: "निष्कर्ष",
     ledger: "साक्ष्य सूची", ai: "AI विश्लेषण", chronos: "⏱ क्रोनोस · बयान जाँचें", lineage: "वंशावली", timeline: "हिरासत समयरेखा", documents: "दस्तावेज़", audit: "ऑडिट लॉग", files: "साक्ष्य फ़ाइलें", docs: "दस्तावेज़",
     critical: "गंभीर", major: "मुख्य", minor: "मामूली", completeness: "पूर्णता", time: "प्रसंस्करण समय", report: "सत्यापन रिपोर्ट", seal: "कोर्ट-रेडी सील बनाएँ",
     explain: "व्याख्या", fix: "क्या करें", sources: "तुलना किए गए स्रोत", accept: "स्वीकार", fixed: "सुधारा गया", dismiss: "अस्वीकार",
@@ -89,7 +89,7 @@ async function route() {
     const cid = path.split("/")[1];
     const q = new URLSearchParams(qs || "");
     if (S.cid !== cid || !S.data) {
-      S = { cid, data: null, tab: "findings", sel: null, ai: {}, aiOut: null };
+      S = { cid, data: null, tab: "overview", sel: null, ai: {}, aiOut: null };
       $("#app").innerHTML = `<div class="panel">Loading…</div>`;
       S.data = await api(`/api/cases/${cid}`);
     }
@@ -106,6 +106,7 @@ window.addEventListener("hashchange", () => { NAV_DEPTH++; route(); });
 
 /* ------------------------------------------------------------------- home */
 async function renderHome() {
+  document.getElementById("chatDock")?.remove();
   const st = await api("/api/status").catch(() => ({ ai: {} }));
   const ai = st.ai || {};
   $("#app").innerHTML = `
@@ -210,7 +211,10 @@ async function renderHome() {
 
 /* ------------------------------------------------------------------- case */
 function renderCase() {
-  const D = S.data, c = D.case, info = c.info;
+  const D = S.data, c = D.case, info = c.info || {};
+  info.counts = info.counts || { Critical: 0, Major: 0, Minor: 0 }; info.timing = info.timing || { total: 0 };
+  for (const k of ["files", "documents", "reports", "seals", "findings", "links", "records", "signed_certs"]) D[k] = D[k] || [];
+  D.audit = D.audit || { valid: true, count: 0 };
   const open = D.findings.filter((f) => f.status === "open").length;
   $("#app").innerHTML = `
   <div class="casehead">
@@ -218,18 +222,22 @@ function renderCase() {
     <div class="actions" style="margin:0"><button class="light" id="rvBtn">🛡 Re-check integrity</button><button class="light" id="repBtn">${t("report")}</button><button class="gold" id="sealBtn">🔏 ${t("seal")}</button></div>
   </div>
   <div class="stats">
-    <div class="stat"><div class="v">${info.files}</div><div class="l">${t("files")}</div></div>
-    <div class="stat"><div class="v">${info.documents}</div><div class="l">${t("docs")}</div></div>
+    ${c.status === "failed" ? `<div class="panel" style="grid-column:1/-1"><span class="chip bad">Processing failed</span> ${esc(info.error || "")}</div>` : ""}
+    <div class="stat"><div class="v">${info.files ?? 0}</div><div class="l">${t("files")}</div></div>
+    <div class="stat"><div class="v">${info.documents ?? 0}</div><div class="l">${t("docs")}</div></div>
     <div class="stat crit"><div class="v">${info.counts.Critical}</div><div class="l">${t("critical")}</div></div>
     <div class="stat major"><div class="v">${info.counts.Major}</div><div class="l">${t("major")}</div></div>
     <div class="stat minor"><div class="v">${info.counts.Minor}</div><div class="l">${t("minor")}</div></div>
-    <div class="stat"><div class="v">${info.completeness}%</div><div class="l">${t("completeness")}</div></div>
+    <div class="stat" title="Average completeness of the evidence files' records (hash, inventory, certificate, lineage)">${(info.files || 0) === 0
+      ? `<div class="v">—</div><div class="l">${t("completeness")} <span class="sub">(no evidence files)</span></div>`
+      : `<div class="v">${info.completeness ?? 0}%</div><div class="l">${t("completeness")}</div>`}</div>
     <div class="stat"><div class="v">${info.timing.total}s</div><div class="l">${t("time")}</div></div>
   </div>
-  <div class="tabs">${["chronos", "findings", "ai", "ledger", "lineage", "timeline", "documents", "audit"].map((k) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${t(k)}</button>`).join("")}</div>
+  <div class="tabs">${["overview", "findings", "ai", "chronos", "ledger", "lineage", "timeline", "documents", "audit"].map((k) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${t(k)}</button>`).join("")}</div>
   <div id="tabbody"></div>
   <p class="note">${t("disclaimer")}</p>`;
   document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; renderCase(); }));
+  chatDock(c.id);
   $("#repBtn").onclick = genReport;
   $("#rvBtn").onclick = reverify;
   $("#sealBtn").onclick = genSeal;
@@ -241,7 +249,19 @@ function renderCase() {
       <div class="actions"><button class="small" onclick="location.href='/api/seals/${s.id}.zip'">Download seal bundle (.zip)</button>
       <button class="small light" onclick="window.open('/seal_verify.html?seal=${s.id}','_blank')">Open verifier</button></div></div>`);
   }
-  ({ chronos: tabChronos, findings: tabFindings, ai: tabAI, ledger: tabLedger, lineage: tabLineage, timeline: tabTimeline, documents: tabDocs, audit: tabAudit })[S.tab]();
+  runTab();
+}
+
+// Every tab runs inside a guard: a problem in one tab shows a message and never freezes the page.
+function runTab() {
+  const TABS = { overview: tabOverview, chronos: tabChronos, findings: tabFindings, ai: tabAI, ledger: tabLedger, lineage: tabLineage, timeline: tabTimeline, documents: tabDocs, audit: tabAudit };
+  const fn = TABS[S.tab] || tabOverview, which = S.tab;
+  Promise.resolve().then(() => fn()).catch((e) => {
+    console.error(e);
+    if (S.tab !== which) return;
+    $("#tabbody").innerHTML = `<div class="panel"><span class="chip bad">This tab could not be shown</span> ${esc(e.message || e)}
+      <div class="actions"><button class="small light" onclick="runTab()">Try again</button></div></div>`;
+  });
 }
 
 async function reload() {
@@ -401,9 +421,9 @@ function tabLedger() {
     const m = f.media || {}, e = ex[f.id] || { score: 0, checks: [] };
     return `<tr><td><span class="mono muted">${esc(f.evd_uuid)}</span><br><b>${esc(f.name)}</b><br><span class="muted">${(f.size / 1024).toFixed(0)} KB${m.exhibit ? " · Exhibit " + esc(m.exhibit) : ""}</span>
       ${m.intake ? `<div style="margin-top:4px">${m.intake.verification?.matches_source ? `<span class="chip ok" title="${esc(m.intake.verification.method)} · ${esc(m.intake.verification.verified_at)}">✓ copy verified bit-for-bit</span>` : `<span class="chip bad">copy not verified</span>`}</div>
-      <div class="muted" style="font-size:11px;margin-top:2px">Original file dates (UTC):<br>created ${esc((m.intake.source_times.created || "—").replace("T", " ").slice(0, 19))}<br>modified ${esc(m.intake.source_times.modified.replace("T", " ").slice(0, 19))}<br>accessed ${esc(m.intake.source_times.accessed.replace("T", " ").slice(0, 19))}</div>` : ""}</td>
+      <div class="muted" style="font-size:11px;margin-top:2px">Original file dates (UTC):<br>created ${esc((m.intake.source_times.created || "—").replace("T", " ").slice(0, 19))}<br>modified ${esc((m.intake.source_times.modified || "").replace("T", " ").slice(0, 19))}<br>accessed ${esc(m.intake.source_times.accessed.replace("T", " ").slice(0, 19))}</div>` : ""}</td>
       <td>${esc(f.role)}</td>
-      <td>${esc(m.container)}<br>${esc(m.video_codec)} ${m.width || ""}x${m.height || ""}<br>${(m.duration || 0).toFixed(1)} s${m.audio ? " · audio" : ""}<br><span class="muted">created ${esc(m.creation_time)}</span></td>
+      <td>${f.kind === "media" ? `${esc(m.container)}<br>${esc(m.video_codec)} ${m.width || ""}x${m.height || ""}<br>${(+m.duration || 0).toFixed(1)} s${m.audio ? " · audio" : ""}<br><span class="muted">created ${esc(m.creation_time)}</span>` : `${esc((m.profile || {}).type || f.kind)}${(m.profile || {}).warning ? `<br><span class="chip sug">${esc(m.profile.warning)}</span>` : ""}`}</td>
       <td>${m.clock ? `<span class="mono">${esc(m.clock.value)}</span><br><span class="muted">conf ${Math.round(m.clock.conf * 100)}%</span>` : "—"}</td>
       <td class="mono" style="font-size:11px">SHA-256 ${esc(f.sha256)}<br>SHA-1 ${esc(f.sha1)}<br>MD5 ${esc(f.md5)}</td>
       <td><b>${e.score}%</b><div class="bar"><i style="width:${e.score}%"></i></div><div class="checks">${e.checks.map((c) => (c.ok ? "✔ " : "✘ ") + esc(c.label)).join("<br>")}</div></td>
@@ -511,6 +531,43 @@ function tabLineage() {
     ${edges.join("")}${nodes.join("")}</svg></div></div>`;
 }
 
+/* ---------------------------------------------------------------- overview */
+async function tabOverview() {
+  $("#tabbody").innerHTML = `<div class="panel">Loading overview…</div>`;
+  const O = await api(`/api/cases/${S.cid}/overview`);
+  if (S.tab !== "overview") return;
+  S.ov = O;
+  const icon = { media: "🎥", document: "📄", image: "💽", other: "📦" };
+  const aiBox = (x, btnHtml) => x
+    ? `<div class="panel" style="background:#f7f4ff;margin:8px 0"><b>🤖 Local AI explanation</b> <span class="sub">· ${esc(x.model)} · ${x.seconds}s</span>
+        <div style="white-space:pre-wrap;margin-top:6px;font-size:15px">${esc(x.text)}</div><div class="sub" style="margin-top:6px">⚠ ${esc(x.note)}</div>${btnHtml}</div>`
+    : btnHtml;
+  const caseBtn = `<div class="actions"><button class="small gold" onclick="ovExplain(this)">🤖 ${O.ai ? "Explain again" : "Explain this whole evidence folder with local AI"}</button>
+    <span class="sub">${O.llm ? "Model: " + esc(O.llm) + " (runs on this computer)" : "No local AI model running: start Ollama to enable."}</span></div>`;
+  $("#tabbody").innerHTML = `<div class="panel"><h3 style="margin-top:0">What is in this evidence</h3>
+      <div style="font-size:15px">${O.facts.map((f) => `<div>${esc(f)}</div>`).join("")}</div>
+      <div class="sub" style="margin-top:6px">Measured facts: every line comes from the files themselves (no AI).</div>
+      ${aiBox(O.ai, caseBtn)}</div>
+    <div class="panel"><h3 style="margin-top:0">Every item (${O.items.length})</h3>
+      ${O.items.map((it) => `<details class="panel" style="margin:8px 0" id="ov_${it.id}"><summary><b>${icon[it.kind] || "📦"} ${esc(it.name)}</b> <span class="sub">· ${esc(it.kind)}</span></summary>
+        <div style="margin-top:6px">${it.facts.map((f) => `<div class="${f.startsWith("  ") ? "mono" : ""}" style="${f.startsWith("  ") ? "font-size:12px" : ""}">${esc(f)}</div>`).join("")}</div>
+        ${aiBox(it.ai, `<div class="actions"><button class="small light" onclick="itemExplain('${it.id}', this)">🤖 ${it.ai ? "Explain again" : "Explain this file with local AI"}</button></div>`)}</details>`).join("")}</div>`;
+}
+
+async function ovExplain(btn) {
+  btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Local AI is reading the facts (about 10–60 s)…`;
+  try { await post(`/api/cases/${S.cid}/overview/ai-explain`); S.aiOut = null; if (S.tab === "overview") tabOverview(); }
+  catch (e) { toast(e.message, 8000); btn.disabled = false; btn.textContent = "🤖 Explain this whole evidence folder with local AI"; }
+}
+
+async function itemExplain(fid, btn) {
+  btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Local AI is reading this file's facts…`;
+  try {
+    await post(`/api/cases/${S.cid}/items/${fid}/ai-explain`); S.aiOut = null;
+    if (S.tab === "overview") { await tabOverview(); const d = document.getElementById("ov_" + fid); if (d) { d.open = true; d.scrollIntoView({ block: "center" }); } }
+  } catch (e) { toast(e.message, 8000); btn.disabled = false; btn.textContent = "🤖 Explain this file with local AI"; }
+}
+
 /* --------------------------------------------------------------- documents */
 const DOC_ROWS = 200, AUDIT_ROWS = 300;
 function tabDocs() {
@@ -525,6 +582,8 @@ function tabDocs() {
       preview = `<div class="scroll" style="max-height:300px"><table class="t"><tr>${(T.headers || []).map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${shown.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>
         ${rows.length > DOC_ROWS ? `<p class="muted">Showing first ${DOC_ROWS} of ${rows.length.toLocaleString()} rows. All rows are used in the checks.</p>` : ""}`;
     }
+    if (!preview && d.pages?.profile?.preview) preview = `<pre class="scroll" style="max-height:300px;white-space:pre-wrap;font-size:12px">${esc(d.pages.profile.preview)}</pre>`;
+    if (d.pages?.error) preview = `<div class="chip bad">Could not be fully read</div> <span class="muted">${esc(d.pages.error)}</span>` + preview;
     const cert = recs.find((r) => r.kind === "certificate");
     const fields = cert ? `<table class="t"><tr><th>Field</th><th>Extracted value</th><th>Confidence</th><th>Method</th></tr>${Object.entries(cert.data || {}).map(([k, v]) => {
       const s = (cert.sources || {})[k] || {};
@@ -759,10 +818,9 @@ async function tabAI() {
       ${t.segments.map((g) => `<tr><td>${g.start}–${g.end} s</td><td>${esc(g.wall || "—")}</td><td>${esc(g.text)}</td>
         <td><span class="chip ${g.low_confidence ? "sug" : "ok"}">${Math.round(g.conf * 100)}%${g.low_confidence ? " · check" : ""}</span></td></tr>`).join("")}</table>${prov(o)}</div>`;
   }
-  const cd = outs.find((o) => o.kind === "cdr_analysis");
-  if (cd) {
-    const c = cd.data;
-    html += `<div class="panel"><b>📡 Tower dump / CDR analysis</b> <span class="sub">· ${c.rows} records · ${c.in_window} in window ${esc(c.window[0])} – ${esc(c.window[1])} · ${c.unique_numbers} numbers</span>
+  for (const cd of outs.filter((o) => o.kind === "cdr_analysis")) {
+    const c = cd.data; if (!c.rows || !c.window) { html += `<div class="panel"><b>📡 ${esc(c.document || "CDR")}</b> · no dated call records could be read.</div>`; continue; }
+    html += `<div class="panel"><b>📡 Tower dump / CDR analysis${c.document ? " · " + esc(c.document) : ""}</b> <span class="sub">· ${c.rows} records · ${c.in_window} in window ${esc(c.window[0])} – ${esc(c.window[1])} · ${c.unique_numbers} numbers</span>
       ${c.device_links.map((d) => `<div class="panel" style="background:#eef7f5;margin:8px 0"><b>Device match:</b> IMEI ${esc(d.imei)} (number ${esc(d.number)}) at ${esc(d.time)} on ${esc(d.tower)}
         = seized device of <b>${esc(d.file)}</b>. ${d.video_window ? (d.consistent_with_video ? `<span class="chip ok">consistent with video ${esc(d.video_window)}</span>` : `<span class="chip bad">${d.minutes_from_video} min from video</span>`) : ""} <span class="sub">(CDR row ${d.row})</span></div>`).join("")}
       ${c.target ? cdrTarget(c.target) : ""}
@@ -1035,4 +1093,79 @@ function cdrMore(t) {
       ${T(["Date", "Records"], t.busiest_days.map((x) => `<tr><td>${esc(x.date)}</td><td>${x.calls}</td></tr>`))}
       ${t.forwarded_to.length ? `<div style="margin-top:6px"><b>Calls forwarded to:</b> ${t.forwarded_to.map((x) => `<span class="mono">${esc(x.number)}</span> (${x.calls})`).join(", ")}</div>` : `<div class="sub" style="margin-top:6px">No call forwarding in this record.</div>`}
       ${t.vowifi_ips.length ? `<div style="margin-top:6px"><b>Wi-Fi calling IPs:</b> ${t.vowifi_ips.map((x) => `<span class="mono">${esc(x.ip)}</span> (${x.calls})`).join(", ")} <span class="sub">(ask the ISP who held the IP at that time)</span></div>` : ""}</div></div>`;
+}
+
+
+// ---------------------------------------------------------------- case chat (local AI, grounded, streamed)
+const CHAT = {};
+function chatDock(cid) {
+  let dock = document.getElementById("chatDock");
+  if (!dock) {
+    dock = document.createElement("div");
+    dock.id = "chatDock";
+    document.body.appendChild(dock);
+  }
+  dock.dataset.cid = cid;
+  CHAT[cid] = CHAT[cid] || [];
+  const open = dock.classList.contains("open");
+  dock.innerHTML = `
+    <style>
+      #chatDock{position:fixed;right:20px;bottom:20px;z-index:50;font-size:14px}
+      #chatDock .cbtn{background:#173a5e;color:#fff;border:0;border-radius:24px;padding:12px 18px;box-shadow:0 4px 14px #0003;cursor:pointer}
+      #chatDock .cwin{display:none;width:420px;height:560px;background:#fff;border-radius:12px;box-shadow:0 8px 30px #0004;flex-direction:column;overflow:hidden}
+      #chatDock.open .cwin{display:flex} #chatDock.open .cbtn{display:none}
+      #chatDock .chd{background:#173a5e;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
+      #chatDock .cmsgs{flex:1;overflow:auto;padding:12px;background:#f6f8fa}
+      #chatDock .m{margin:6px 0;padding:8px 11px;border-radius:10px;white-space:pre-wrap;line-height:1.45;max-width:92%}
+      #chatDock .u{background:#173a5e;color:#fff;margin-left:auto} #chatDock .a{background:#fff;border:1px solid #e1e6eb}
+      #chatDock .cin{display:flex;gap:6px;padding:8px;border-top:1px solid #e1e6eb} #chatDock .cin textarea{flex:1;resize:none;height:42px}
+      #chatDock .sugg button{font-size:12px;margin:2px;padding:4px 8px}
+    </style>
+    <button class="cbtn" id="chatOpen">💬 Ask about this case</button>
+    <div class="cwin">
+      <div class="chd"><div><b>Case assistant</b><div style="font-size:11px;opacity:.8">Local AI · answers only from this case · cites rules and rows</div></div>
+        <span><button class="small light" id="chatClear" title="Clear">⟲</button> <button class="small light" id="chatClose">✕</button></span></div>
+      <div class="cmsgs" id="chatMsgs"></div>
+      <div class="sugg" style="padding:4px 8px">${["Explain the problems in this case simply", "What should I verify first?", "Which numbers look suspicious and why?", "इस केस की समस्याएँ सरल भाषा में बताइए"]
+        .map((q) => `<button class="light" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>
+      <div class="cin"><textarea id="chatQ" placeholder="Ask anything about this case, a finding (e.g. P3) or a phone number…"></textarea><button id="chatSend">Send</button></div>
+    </div>`;
+  if (open) dock.classList.add("open");
+  const draw = () => {
+    const box = document.getElementById("chatMsgs");
+    if (!box) return;
+    box.innerHTML = CHAT[cid].length ? CHAT[cid].map((m) => `<div class="m ${m.role === "user" ? "u" : "a"}">${esc(m.content)}</div>`).join("")
+      : `<div class="sub">Ask in English or Hindi. The assistant sees this case's findings, records and summaries, and nothing else. It suggests what to check; a human decides.</div>`;
+    box.scrollTop = box.scrollHeight;
+  };
+  draw();
+  const send = async (q) => {
+    q = (q || "").trim();
+    if (!q || dock.dataset.busy) return;
+    dock.dataset.busy = "1";
+    const hist = CHAT[cid].slice(-6);
+    CHAT[cid].push({ role: "user", content: q }, { role: "assistant", content: "…" });
+    draw();
+    const msg = CHAT[cid][CHAT[cid].length - 1];
+    try {
+      const r = await fetch(`/api/cases/${cid}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q, history: hist }) });
+      if (!r.ok) throw new Error((await r.text()) || r.statusText);
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      msg.content = "";
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        msg.content += dec.decode(value, { stream: true });
+        const box = document.getElementById("chatMsgs"); if (box && dock.dataset.cid === cid) { const last = box.lastElementChild; if (last) last.textContent = msg.content; box.scrollTop = box.scrollHeight; }
+      }
+    } catch (e) { msg.content = "Error: " + e.message; }
+    delete dock.dataset.busy;
+    if (dock.dataset.cid === cid) draw();
+  };
+  $("#chatOpen").onclick = () => { dock.classList.add("open"); $("#chatQ").focus(); };
+  $("#chatClose").onclick = () => dock.classList.remove("open");
+  $("#chatClear").onclick = () => { CHAT[cid] = []; draw(); };
+  $("#chatSend").onclick = () => { const q = $("#chatQ").value; $("#chatQ").value = ""; send(q); };
+  $("#chatQ").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatSend").click(); } };
+  dock.querySelectorAll(".sugg button").forEach((b) => (b.onclick = () => send(b.dataset.q)));
 }

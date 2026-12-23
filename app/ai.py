@@ -42,20 +42,32 @@ def ocr_image(path_or_array) -> list[dict]:
     return spans
 
 
+_SIZES: dict[str, int] = {}
+
+
 def ollama_models() -> list[str]:
     try:
         r = requests.get(f"{OLLAMA}/api/tags", timeout=2)
-        return [m["name"] for m in r.json().get("models", [])]
+        ms = r.json().get("models", [])
+        _SIZES.update({m["name"]: int(m.get("size") or 0) for m in ms})
+        return [m["name"] for m in ms]
     except Exception:
         return []
 
 
 def pick_llm() -> str | None:
+    """The model used for explanations. Prefers general text models, then the smallest one,
+    so an explanation comes back in seconds on a laptop rather than minutes."""
     models = ollama_models()
     if LLM_MODEL:
         return LLM_MODEL if LLM_MODEL in models else None
-    text = [m for m in models if not any(k in m.lower() for k in ("vl", "llava", "vision", "moondream"))]
-    return text[0] if text else None
+    if not models:
+        return None
+    vis = ("vl", "llava", "vision", "moondream")
+    rank = lambda m: (any(k in m.lower() for k in vis) and 1 or 0) + ("coder" in m.lower() and 2 or 0)
+    general = [m for m in models if rank(m) == 0]
+    pool = general or models
+    return min(pool, key=lambda m: (rank(m) if not general else 0, _SIZES.get(m, 0)))
 
 
 def status() -> dict:
@@ -67,7 +79,7 @@ def status() -> dict:
 LAST_ERROR = {"msg": None}
 
 
-def llm(prompt: str, system: str = "", timeout: int = 300) -> str | None:
+def llm(prompt: str, system: str = "", timeout: int = 300, num_predict: int = 220) -> str | None:
     model = pick_llm()
     if not model:
         LAST_ERROR["msg"] = "No local LLM available (start Ollama). Template explanation shown."
@@ -81,7 +93,7 @@ def llm(prompt: str, system: str = "", timeout: int = 300) -> str | None:
     try:
         r = requests.post(f"{OLLAMA}/api/generate", timeout=timeout, json={
             "model": model, "prompt": prompt, "system": system, "stream": False, "keep_alive": "30m",
-            "options": {"temperature": 0.1, "num_predict": 220}})
+            "options": {"temperature": 0.1, "num_predict": num_predict}})
         return r.json().get("response", "").strip() or None
     except requests.Timeout:
         LAST_ERROR["msg"] = f"The local model {model} took too long on this computer. Try a smaller model (set TRACESURE_LLM)."

@@ -81,6 +81,7 @@ def _text_lines_docx(path: str) -> list[list[str]]:
 
 def _text_lines_txt(path: str) -> list[list[str]]:
     raw = Path(path).read_bytes()
+    txt = raw.decode("latin-1")
     for enc in ("utf-8-sig", "utf-16", "cp1252"):
         try:
             txt = raw.decode(enc)
@@ -257,12 +258,13 @@ def _header_row(raw: pd.DataFrame, scan: int = 40) -> int:
 
 def _read_table(path: str) -> tuple[pd.DataFrame, int]:
     """Returns the table with its real headers, and the spreadsheet row number of the first data row."""
-    if path.lower().endswith(".csv"):
+    if path.lower().endswith((".csv", ".tsv")):
         raw = None
-        for enc in ("utf-8-sig", "cp1252"):
+        for enc in ("utf-8-sig", "cp1252", "latin-1"):
             try:
                 raw = pd.read_csv(path, dtype=str, header=None, keep_default_na=False, encoding=enc,
-                                  on_bad_lines="skip", engine="python")
+                                  on_bad_lines="skip", engine="python",
+                                  sep="\t" if path.lower().endswith(".tsv") else None)
                 break
             except UnicodeDecodeError:
                 continue
@@ -407,11 +409,11 @@ def parse_table(path: str, doc_id: str) -> tuple[str, list[dict], dict]:
 
 def extract_document(path: str, doc_id: str, page_dir: Path) -> dict:
     ext = Path(path).suffix.lower()
-    if ext in (".csv", ".xlsx", ".xls"):
+    if ext in (".csv", ".tsv", ".xlsx", ".xls", ".xlsm", ".ods"):
         kind, records, table = parse_table(path, doc_id)
         return {"doc_type": kind, "method": "table", "pages": [], "table": table, "records": records, "spans": []}
 
-    if ext in (".docx", ".txt"):
+    if ext == ".docx" or ext not in (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"):
         spans, table, method = text_spans(path)
         out = {"doc_type": "document", "method": method, "pages": [], "table": table, "records": [], "spans": spans}
         if is_certificate(spans):

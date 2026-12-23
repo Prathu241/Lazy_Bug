@@ -211,6 +211,56 @@ TEMPLATES = {
         explanation_hi=f"{v['last_before']} तक नंबर IMEI {v['from_imei']} / IMSI {v['from_imsi']} के साथ था; {v['time']} से "
                        f"IMEI {v['to_imei']} / IMSI {v['to_imsi']} के साथ। यह सामान्य हो सकता है या पहचान बदलने का प्रयास। यह केवल सुराग है।",
         fix_hi="दोनों हैंडसेट ज़ब्त/ट्रेस करें, ऑपरेटर से सिम जारी होने का रिकॉर्ड (CAF) लें और पुराने IMEI को अन्य नंबरों के साथ जाँचें।"),
+    "P2": lambda v: dict(
+        title=f"{v['count']} impossible jump(s) in {v['number']}'s location",
+        explanation="Consecutive records are too far apart for the time between them: " + "; ".join(
+            f"{m['km']} km in {m['minutes']} min ({m['from_time']} → {m['to_time']}, about {m['speed']} km/h)" for m in v["examples"][:3])
+            + ". This can mean a second device or SIM clone using the number, a wrongly located cell, or calls routed through a far network.",
+        fix="Ask the operator to confirm the cell locations for these records and check for a duplicate SIM or IMEI.",
+        title_hi=f"{v['number']} के स्थान में {v['count']} असंभव छलाँग",
+        explanation_hi="लगातार रिकॉर्ड के बीच की दूरी उस समय में तय नहीं की जा सकती। दूसरा उपकरण/क्लोन सिम, गलत सेल स्थान या दूर का नेटवर्क कारण हो सकता है।",
+        fix_hi="ऑपरेटर से इन रिकॉर्ड के सेल स्थान की पुष्टि कराएँ और डुप्लिकेट सिम या IMEI जाँचें।"),
+    "P3": lambda v: dict(
+        title=f"Contacts changed when {v['number']} switched handset/SIM ({v['date'][:10]})",
+        explanation=(f"Stopped after the switch: {', '.join(x['number'] + ' (' + str(x['calls']) + ' calls before)' for x in v['stopped'])}. " if v["stopped"] else "")
+            + (f"New after the switch: {', '.join(x['number'] + ' (' + str(x['calls']) + ')' for x in v['started'])}. " if v["started"] else "")
+            + f"{v['kept']} regular contact(s) continued, so it is the same user; the changed contacts are worth identifying.",
+        fix="Get subscriber details (CAF) for the stopped and new numbers and check them against the case.",
+        title_hi=f"{v['number']} के हैंडसेट/सिम बदलने पर संपर्क बदले ({v['date'][:10]})",
+        explanation_hi=f"बदलाव के बाद कुछ नियमित नंबर बंद हुए और कुछ नए नंबर शुरू हुए; {v['kept']} नियमित संपर्क जारी रहे।",
+        fix_hi="बंद हुए और नए नंबरों के ग्राहक विवरण (CAF) लें और केस से मिलाएँ।"),
+    "P4": lambda v: dict(
+        title=f"Regular night-time contact with {v['contacts'][0]['number']}",
+        explanation="Calls between 23:00 and 05:00: " + ", ".join(f"{x['number']} ({x['night']})" for x in v["contacts"])
+            + ". Repeated late-night contact often points to a close associate.",
+        fix="Identify these numbers and check the night calls against the incident dates.",
+        title_hi=f"{v['contacts'][0]['number']} से नियमित रात्रि संपर्क",
+        explanation_hi="रात 23:00 से 05:00 के बीच कॉल: " + ", ".join(f"{x['number']} ({x['night']})" for x in v["contacts"]) + "।",
+        fix_hi="इन नंबरों की पहचान करें और रात्रि कॉल को घटना की तिथियों से मिलाएँ।"),
+    "P5": lambda v: dict(
+        title=f"{len(v['contacts'])} short-lived contact(s) with many calls",
+        explanation="Numbers with 10 or more calls, all within 3 days and never again: " + "; ".join(
+            f"{x['number']}: {x['calls']} calls {x['from']} – {x['to']}" for x in v["contacts"][:5])
+            + ". Numbers used briefly and dropped are typical around a planned event.",
+        fix="Check these dates against the incident and identify the numbers.",
+        title_hi=f"कम समय के {len(v['contacts'])} संपर्क, बहुत कॉल के साथ",
+        explanation_hi="ऐसे नंबर जिनसे 3 दिन के भीतर 10+ कॉल हुईं और फिर कभी नहीं: " + "; ".join(f"{x['number']} ({x['calls']})" for x in v["contacts"][:5]) + "।",
+        fix_hi="इन तिथियों को घटना से मिलाएँ और नंबरों की पहचान करें।"),
+    "P6": lambda v: dict(
+        title=f"{v['number']} spent {v['days']} day(s) about {v['km']} km from its usual area",
+        explanation=f"Usual area around {v['home']}; {v['calls']} records near {v['place']} on {v['days']} day(s), "
+                    f"{v['first']} – {v['last']}. Use this to place the phone on the dates that matter.",
+        fix="Compare these dates with the incident and the accused's statement of whereabouts.",
+        title_hi=f"{v['number']} {v['days']} दिन सामान्य क्षेत्र से लगभग {v['km']} किमी दूर रहा",
+        explanation_hi=f"सामान्य क्षेत्र {v['home']}; {v['place']} के पास {v['days']} दिन, {v['first']} – {v['last']}।",
+        fix_hi="इन तिथियों को घटना और आरोपी के बताए ठिकानों से मिलाएँ।"),
+    "P7": lambda v: dict(
+        title=f"{v['number']} silent for {v['days']} days ({v['from']} – {v['to']})",
+        explanation="No calls or SMS at all in this period. The phone may have been off, out of coverage, or replaced by another number.",
+        fix="Check whether another number linked to the person was active in this period.",
+        title_hi=f"{v['number']} {v['days']} दिन निष्क्रिय ({v['from']} – {v['to']})",
+        explanation_hi="इस अवधि में कोई कॉल या SMS नहीं। फ़ोन बंद, कवरेज से बाहर या किसी और नंबर से बदला गया हो सकता है।",
+        fix_hi="जाँचें कि इस अवधि में व्यक्ति से जुड़ा कोई और नंबर सक्रिय था या नहीं।"),
 }
 
 
