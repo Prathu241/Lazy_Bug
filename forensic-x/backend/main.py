@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import acquire, analyze, carve, custody, db, devices, fragments, logical, timeline
+from . import acquire, analyze, carve, custody, db, devices, fragments, logical, timeline, writeblock
 from .safety import SafetyError, is_admin, validate_output, validate_source
 
 app = FastAPI(title="FORENSIC-X", version="1.0")
@@ -78,6 +78,7 @@ class AcqIn(BaseModel):
     output_dir: str | None = None  # where to store the evidence (default: forensic-x/data/evidence/<case>)
     confirm_physical: bool = False
     write_blocker: bool = False
+    software_blocker: bool = False
     # TEST ONLY: simulate unreadable sectors / an interruption on synthetic images
     simulate_bad_sectors: list[int] = []
     simulate_stop_after_bytes: int | None = None
@@ -143,7 +144,7 @@ def new_acquisition(a: AcqIn):
     if a.mode == "logical":
         return _logical(a)
     try:
-        src = validate_source(a.source_path, a.confirm_physical, a.write_blocker)
+        src = validate_source(a.source_path, a.confirm_physical, a.write_blocker, a.software_blocker)
         name = (a.output_name or f"{a.case_id}_{uuid.uuid4().hex[:6]}").strip().replace(" ", "_")
         if not name.lower().endswith((".img", ".raw", ".dd")):
             name += ".img"
@@ -152,9 +153,30 @@ def new_acquisition(a: AcqIn):
     except SafetyError as e:
         custody.log("acquisition.refused", {"source": a.source_path, "reason": str(e)}, a.case_id)
         raise HTTPException(400, str(e))
-    extra = {"write_blocker_confirmed": a.write_blocker} if src["kind"] == "physical" else {}
-    aid = acquire.start(a.case_id, src["path"], str(out), a.sector_size, fault_sectors=set(a.simulate_bad_sectors),
-                        stop_after_bytes=a.simulate_stop_after_bytes, source_info_extra=extra)
+    extra, on_finish = {}, None
+    if src["kind"] == "physical":
+        extra = {"write_blocker_confirmed": a.write_blocker, "hardware_write_blocker": a.write_blocker}
+        if a.software_blocker:
+            try:
+                wb = writeblock.engage(src["path"])
+            except writeblock.WriteBlockError as e:
+                custody.log("acquisition.refused", {"source": a.source_path, "reason": f"write blocker: {e}"}, a.case_id)
+                raise HTTPException(400, f"Software write blocker could not be engaged: {e}")
+            custody.log("writeblock.engaged", wb, a.case_id)
+            extra["software_write_blocker"] = wb
+
+            def on_finish(wb=wb, case=a.case_id):
+                custody.log("writeblock.released", writeblock.release(wb), case)
+    try:
+        aid = acquire.start(a.case_id, src["path"], str(out), a.sector_size, fault_sectors=set(a.simulate_bad_sectors),
+                            stop_after_bytes=a.simulate_stop_after_bytes, source_info_extra=extra, on_finish=on_finish)
+    except Exception as e:
+        if on_finish:
+            on_finish()
+        if isinstance(e, SafetyError):
+            custody.log("acquisition.refused", {"source": a.source_path, "reason": str(e)}, a.case_id)
+            raise HTTPException(400, str(e))
+        raise
     return {"id": aid}
 
 
@@ -178,7 +200,11 @@ def _logical(a: AcqIn):
     except SafetyError as e:
         custody.log("acquisition.refused", {"source": a.source_path, "reason": str(e)}, a.case_id)
         raise HTTPException(400, str(e))
-    return {"id": logical.start(a.case_id, str(src), out)}
+    try:
+        return {"id": logical.start(a.case_id, str(src), out)}
+    except SafetyError as e:
+        custody.log("acquisition.refused", {"source": a.source_path, "reason": str(e)}, a.case_id)
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/devices")
@@ -197,7 +223,14 @@ def acquisition(aid: str):
     job = acquire.JOBS.get(aid, {})
     a["progress"] = {k: v for k, v in job.items() if k != "cancel"}
     a["bad_sectors"] = db.select("bad_sectors", "acq_id=?", (aid,), "sector limit 500")
-    a["chunks"] = db.select("chunks", "acq_id=?", (aid,), "idx")
+    # a sector map of at most 2,000 cells: an 800 GB image has 800,000 chunks, far too many to send each poll
+    with db.conn() as c:
+        n = c.execute("select count(*) from chunks where acq_id=?", (aid,)).fetchone()[0]
+        step = max(1, -(-n // 2000))
+        rows = c.execute("select min(idx), min(offset), sum(length), sum(bad_sectors) from chunks where acq_id=? "
+                         "group by idx / ? order by 1", (aid, step)).fetchall()
+    a["chunks"] = [{"idx": r[0], "offset": r[1], "length": r[2], "bad_sectors": r[3] or 0} for r in rows]
+    a["chunk_count"] = n
     a["analysis"] = (db.select("analyses", "acq_id=?", (aid,), "created desc limit 1") or [None])[0]
     a["carved"] = db.select("carved", "acq_id=?", (aid,), "offset")
     for c in a["carved"]:

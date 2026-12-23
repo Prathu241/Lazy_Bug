@@ -83,6 +83,16 @@ def insert(table: str, row: dict):
                   [_val(row[k]) for k in keys])
 
 
+def insert_many(table: str, rows: list[dict]):
+    """Many rows in one transaction: an 800 GB image has 800,000 chunk rows."""
+    if not rows:
+        return
+    keys = list(rows[0])
+    with _lock, conn() as c:
+        c.executemany(f"insert into {table}({','.join(keys)}) values({','.join('?' * len(keys))})",
+                      [[_val(r[k]) for k in keys] for r in rows])
+
+
 def update(table: str, key: str, kv, row: dict):
     if table == "custody":
         raise PermissionError("chain of custody is append-only")

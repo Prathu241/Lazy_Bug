@@ -1,5 +1,5 @@
 {
-  "run_at": "2026-12-23T02:26:23+00:00",
+  "run_at": "2026-12-23T08:19:34+00:00",
   "host": "ZENCHO",
   "filesystems": {
     "FAT16 (synthetic)": {
@@ -52,7 +52,7 @@
     }
   },
   "acquisition": {
-    "verified_hash": "e4d391a9ecbcbd962dd7f8d00ce26f411943abb86c19bfaac598355ea2aa3331",
+    "verified_hash": "705518ad1259483507a6a0b86a9cad8e1c7a2d9f4d41f53550b8a22cf4f2c8d9",
     "sectors": 589824,
     "chunks": 288
   },
@@ -489,7 +489,7 @@
       {
         "name": "chain of custody intact",
         "status": "PASS",
-        "detail": "{'intact': True, 'events': 28, 'head': 'd06aebe4bd8b451dc2c4ad46d08f40926bbee6be9c3e5e184df4acdd2463df3d'}"
+        "detail": "{'intact': True, 'events': 28, 'head': '9a7f5618f3d86b407ea2fb91bb6226a2978ec354069836c33a6fbcb489dfa715'}"
       },
       {
         "name": "chain of custody is append-only (delete refused)",
@@ -708,7 +708,7 @@
         "status": "PASS",
         "detail": {
           "status": "REFUSED",
-          "detail": "Source is empty (0 bytes): C:\\Users\\PRATHAM\\IMP\\Lazy_Bug\\tracesure\\forensic-x\\validation\\test_images\\malformed\\zero_bytes.img. There is nothing to acquire."
+          "detail": "Source is empty (0 bytes): C:\\Users\\<user>\\IMP\\Lazy_Bug\\tracesure\\forensic-x\\validation\\test_images\\malformed\\zero_bytes.img. There is nothing to acquire."
         }
       },
       {
@@ -882,7 +882,7 @@
       {
         "name": "path traversal in output name contained inside the evidence folder",
         "status": "PASS",
-        "detail": "C:\\Users\\PRATHAM\\AppData\\Local\\Temp\\fx_val_tq3sjh88\\data\\evidence\\FX-2B3285D7\\evil.img"
+        "detail": "C:\\Users\\<user>\\AppData\\Local\\Temp\\fx_val_3rk98e7q\\data\\evidence\\FX-93ACF939\\evil.img"
       },
       {
         "name": "path traversal on static files refused",
@@ -912,7 +912,7 @@
       {
         "name": "device \\\\.\\PhysicalDrive0 refused without write-blocker confirmation",
         "status": "PASS",
-        "detail": "Confirm that a validated hardware write blocker is attached before imaging a physical device."
+        "detail": "Choose a write blocker: confirm a hardware write blocker is attached, or turn on the FORENSIC-X software write blocker."
       },
       {
         "name": "device \\\\.\\C: refused without confirmation",
@@ -922,7 +922,7 @@
       {
         "name": "device \\\\.\\C: refused without write-blocker confirmation",
         "status": "PASS",
-        "detail": "Confirm that a validated hardware write blocker is attached before imaging a physical device."
+        "detail": "Choose a write blocker: confirm a hardware write blocker is attached, or turn on the FORENSIC-X software write blocker."
       },
       {
         "name": "device refused without Administrator rights",
@@ -987,7 +987,7 @@
       {
         "name": "malformed zero_bytes.img: refused cleanly",
         "status": "PASS",
-        "detail": "Source is empty (0 bytes): C:\\Users\\PRATHAM\\IMP\\Lazy_Bug\\tracesure\\forensic-x\\validation\\test_images\\malformed\\zero_bytes.img. There is nothing to acquire."
+        "detail": "Source is empty (0 bytes): C:\\Users\\<user>\\IMP\\Lazy_Bug\\tracesure\\forensic-x\\validation\\test_images\\malformed\\zero_bytes.img. There is nothing to acquire."
       },
       {
         "name": "no source image was modified by any validation step",
@@ -1269,7 +1269,7 @@
     "failed": 0,
     "warn": 0,
     "not_run": 4,
-    "seconds": 159.5
+    "seconds": 167.0
   },
   "limitations": [
     "No physical hardware has been tested: no USB drive, SATA/NVMe disk or hardware write blocker. Device tests use Windows-attached virtual disks (VHD) when windows_devices.ps1 has been run.",

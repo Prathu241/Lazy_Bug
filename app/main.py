@@ -349,7 +349,7 @@ def get_report(rid: str):
     if not r:
         raise HTTPException(404)
     return Response(vault.decrypt_bytes(r["path"]), media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="{rid}.pdf"'})
+                    headers={"Content-Disposition": f'inline; filename="{rid}.pdf"'})
 
 
 @app.post("/api/verify-report")

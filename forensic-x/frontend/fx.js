@@ -87,8 +87,9 @@ async function acquire() {
     <div><label>Output name</label><input id="outName" placeholder="auto"></div></div>
     <label>Save to folder (optional, ideally a separate evidence drive)</label><input id="outDir" placeholder="default: forensic-x\\data\\evidence\\&lt;case&gt;">
     <div id="physBox" hidden>
-      <div class="warnbox">This reads a real device. Connect it through a validated hardware write blocker. FORENSIC-X never writes to, formats or mounts the source.</div>
-      <label class="check"><input type="checkbox" id="wb"> A validated hardware write blocker is attached between the device and this computer.</label>
+      <div class="warnbox">This reads a real device. FORENSIC-X opens it read-only and never writes to, formats or mounts it. Use at least one write blocker below (both is best).</div>
+      <label class="check"><input type="checkbox" id="swb" checked> <b>Software write blocker (recommended):</b> Windows marks the whole disk READ-ONLY at driver level for the entire acquisition, checks it, then restores it. Logged in the chain of custody.</label>
+      <label class="check"><input type="checkbox" id="wb"> A validated <b>hardware</b> write blocker is attached between the device and this computer (court-preferred).</label>
       <label class="check"><input type="checkbox" id="confirm"> I am authorised to acquire this device and confirm the path above is the evidence device.</label>
     </div>
     <details style="margin-top:12px"><summary class="muted">Test controls (synthetic images only)</summary>
@@ -116,7 +117,7 @@ async function acquire() {
       const t = $("#srcType").value, dev_ = t === "physical" || t === "volume";
       const body = { case_id: cid, source_path: $("#srcPath").value.trim(), sector_size: +$("#sector").value, mode: t === "logical" ? "logical" : "image",
         output_name: $("#outName").value.trim() || null, output_dir: $("#outDir").value.trim() || null,
-        confirm_physical: dev_ && $("#confirm").checked, write_blocker: dev_ && $("#wb").checked,
+        confirm_physical: dev_ && $("#confirm").checked, write_blocker: dev_ && $("#wb").checked, software_blocker: dev_ && $("#swb").checked,
         simulate_bad_sectors: $("#simBad").value.split(",").map((x) => parseInt(x)).filter((x) => !isNaN(x)),
         simulate_stop_after_bytes: $("#simStop").value ? parseInt($("#simStop").value) : null };
       if (!body.source_path) throw new Error("Enter a source path.");
@@ -147,18 +148,22 @@ async function acqDetail(id) {
     const a = await api(`/api/acquisitions/${id}`);
     const p = a.progress || {};
     const total = (a.source_info || {}).size_bytes || 1;
-    const pct = Math.min(100, Math.round(((p.bytes ?? a.bytes_acquired) || 0) * 100 / total));
+    const cur = p.step > 1 ? (p.phase_bytes || 0) : ((p.bytes ?? a.bytes_acquired) || 0);
+    const pct = Math.min(100, Math.round(cur * 100 / total));
+    const eta = p.eta_s == null ? "" : p.eta_s >= 3600 ? `${Math.floor(p.eta_s / 3600)} h ${Math.round(p.eta_s % 3600 / 60)} min left` : `${Math.max(1, Math.round(p.eta_s / 60))} min left`;
+    const speed = p.rate_mb_s ? `${p.rate_mb_s} MB/s` : "";
     const info = a.source_info || {};
     $("#view").innerHTML = `<h1>${esc(a.evidence_id)}</h1><p class="sub">Case ${esc(a.case_id)} · ${esc(a.source_path)}</p>
     ${verdictBox(a)}
     ${a.status === "running" ? `<div class="panel"><div class="row" style="align-items:center"><div style="flex:4"><div class="bar"><div style="width:${pct}%"></div></div></div>
-      <div>${pct}% · ${esc(p.phase || "")}</div><button class="danger" style="flex:none" onclick="post('/api/acquisitions/${id}/cancel').then(()=>toast('Cancel requested'))">Stop</button></div></div>` : ""}
+      <div>${p.step ? `Step ${p.step} of ${p.steps}: ` : ""}${esc(p.phase || "")} · ${pct}%${speed ? " · " + speed : ""}${eta ? " · about " + eta : ""}</div><button class="danger" style="flex:none" onclick="post('/api/acquisitions/${id}/cancel').then(()=>toast('Cancel requested'))">Stop</button></div></div>` : ""}
     <div class="row">
       <div class="panel"><h2 style="margin-top:0">Acquisition</h2><div class="kv">
         <span>Source type</span><span>${esc(a.source_kind)}</span><span>Source size</span><span>${fmtB(info.size_bytes)} (${(info.size_bytes || 0).toLocaleString()} bytes)</span>
         ${a.source_kind === "logical" ? `<span>Files</span><span>${(a.total_sectors || 0).toLocaleString()}</span><span>Files processed</span><span>${(a.sectors_read || 0).toLocaleString()}</span>` : `<span>Sector size</span><span>${a.sector_size}</span><span>Total sectors</span><span>${(a.total_sectors || 0).toLocaleString()}</span>
         <span>Sectors processed</span><span>${(a.sectors_read || 0).toLocaleString()}</span>`}<span>Bytes acquired</span><span>${(a.bytes_acquired || 0).toLocaleString()}</span>
         <span>${a.source_kind === "logical" ? "Unreadable files" : "Unreadable sectors"}</span><span style="color:${a.bad_sector_count ? "var(--bad)" : "inherit"}">${a.bad_sector_count || 0}</span>
+        ${a.source_kind === "physical" ? `<span>Write blocker</span><span>${[info.software_write_blocker ? `Software: disk ${info.software_write_blocker.disk} set READ-ONLY by Windows (confirmed)` : "", info.hardware_write_blocker ? "Hardware (examiner confirmed)" : ""].filter(Boolean).join(" + ") || "none recorded"}</span>` : ""}
         <span>Output</span><span class="mono">${esc(a.output_path)}</span><span>Format</span><span>${esc(a.output_format)}</span>
         <span>Started (UTC)</span><span>${esc(a.started)}</span><span>Completed (UTC)</span><span>${esc(a.completed)}</span>
       </div></div>
@@ -189,10 +194,16 @@ async function acqDetail(id) {
 }
 
 async function pickAcq(title, sub, target) {
-  const list = (await api("/api/acquisitions")).filter((a) => a.image_sha256);
-  $("#view").innerHTML = `<h1>${title}</h1><p class="sub">${sub}</p><div class="panel">${list.length ? `<div class="cards">${list.map((a) => `
+  const all = (await api("/api/acquisitions")).filter((a) => a.image_sha256);
+  // disk analysis, recovery and fragments need a raw disk image; a file/folder copy has no partitions or filesystem
+  const needsImage = ["analysis", "recovery", "carve", "fragments"].includes(target);
+  const list = needsImage ? all.filter((a) => a.source_kind !== "logical") : all;
+  const hidden = all.length - list.length;
+  $("#view").innerHTML = `<h1>${title}</h1><p class="sub">${sub}</p>
+    ${hidden ? `<div class="warnbox">${hidden} file/folder cop${hidden > 1 ? "ies are" : "y is"} not listed here: ${title} needs a <b>disk or volume image</b>. A folder copy holds only the files themselves, with no partitions, filesystem or deleted data. Open folder copies under Evidence Repository or Integrity.</div>` : ""}
+    <div class="panel">${list.length ? `<div class="cards">${list.map((a) => `
     <div class="card" onclick="location.hash='#${target}/${a.id}'"><div class="t">${esc(a.evidence_id)}</div>
-    <div class="muted">${esc(a.source_path.split(/[\\/]/).pop())} · ${fmtB(a.bytes_acquired)}</div><div style="margin-top:6px">${st(a.status)}</div></div>`).join("")}</div>` : `<div class="empty">No finished acquisitions. Start one under New Acquisition.</div>`}</div>`;
+    <div class="muted">${esc(a.source_path.split(/[\\/]/).pop())} · ${fmtB(a.bytes_acquired)}</div><div style="margin-top:6px">${st(a.status)}</div></div>`).join("")}</div>` : `<div class="empty">${needsImage ? "No disk or volume images yet. Image a disk, volume or .img file under New Acquisition." : "No finished acquisitions. Start one under New Acquisition."}</div>`}</div>`;
 }
 
 async function repo() {

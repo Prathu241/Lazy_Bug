@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import custody, db
-from .acquire import JOBS
+from .acquire import JOBS, _progress, preflight
 from .safety import O_BINARY
 
 CHUNK = 1 << 20
@@ -58,7 +58,13 @@ def start(case_id: str, source: str, out_dir: Path) -> str:
     base, files = plan(source)
     acq_id = uuid.uuid4().hex[:12]
     evidence_id = f"EVD-{datetime.now(timezone.utc):%Y%m%d}-{acq_id[:5].upper()}"
-    total = sum(p.stat().st_size for p in files)
+    sizes = [p.stat().st_size for p in files]
+    total = sum(sizes)
+    probe = Path(out_dir)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    # same checks as imaging: enough free space, and no single file too big for a FAT32 destination
+    preflight(total, str(probe / "_"), largest_file=max(sizes, default=0))
     info = {"path": str(Path(source).resolve()), "kind": "logical", "size_bytes": total, "file_count": len(files)}
     db.insert("acquisitions", {"id": acq_id, "case_id": case_id, "evidence_id": evidence_id, "source_path": info["path"],
                                "source_kind": "logical", "source_info": info, "output_path": str(out_dir),
@@ -66,7 +72,7 @@ def start(case_id: str, source: str, out_dir: Path) -> str:
                                "status": "running", "started": custody.now()})
     custody.log("acquisition.started", {"mode": "logical copy", "source": info["path"], "files": len(files),
                                         "bytes": total, "output": str(out_dir)}, case_id, acq_id)
-    JOBS[acq_id] = {"status": "running", "bytes": 0, "total": total, "bad": 0, "phase": "copying files", "cancel": False}
+    JOBS[acq_id] = {"status": "running", "bytes": 0, "total": total, "bad": 0, "phase": "copying files", "step": 1, "steps": 1, "passes_after": 0, "cancel": False}
     threading.Thread(target=_run, args=(acq_id, case_id, base, files, out_dir), daemon=True).start()
     return acq_id
 
@@ -96,6 +102,7 @@ def _run(acq_id, case_id, base: Path, files: list[Path], out_dir: Path):
                             out.write(b)
                             n += len(b)
                             job["bytes"] = done + n
+                            _progress(job, done + n)
                 finally:
                     os.close(fd)
                 src_hash, copy_hash, reread = h.hexdigest(), _hash(str(dst)), _hash(str(p))

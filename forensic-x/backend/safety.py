@@ -38,13 +38,15 @@ def source_kind(path: str) -> str:
     return "image"
 
 
-def validate_source(path: str, confirm_physical: bool = False, write_blocker: bool = False) -> dict:
+def validate_source(path: str, confirm_physical: bool = False, write_blocker: bool = False,
+                    software_blocker: bool = False) -> dict:
     kind = source_kind(path)
     if kind == "physical":
         if not confirm_physical:
             raise SafetyError("Physical-device acquisition needs explicit confirmation.")
-        if not write_blocker:
-            raise SafetyError("Confirm that a validated hardware write blocker is attached before imaging a physical device.")
+        if not (write_blocker or software_blocker):
+            raise SafetyError("Choose a write blocker: confirm a hardware write blocker is attached, or turn on the "
+                              "FORENSIC-X software write blocker.")
         if not is_admin():
             raise SafetyError("Reading a physical device needs Administrator rights. Start FORENSIC-X as Administrator.")
         return {"kind": kind, "path": path}

@@ -272,7 +272,7 @@
  {
   "check": "chain of custody intact",
   "pass": true,
-  "detail": "{'intact': True, 'events': 28, 'head': 'd06aebe4bd8b451dc2c4ad46d08f40926bbee6be9c3e5e184df4acdd2463df3d'}"
+  "detail": "{'intact': True, 'events': 28, 'head': '9a7f5618f3d86b407ea2fb91bb6226a2978ec354069836c33a6fbcb489dfa715'}"
  },
  {
   "check": "chain of custody is append-only (delete refused)",
